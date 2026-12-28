@@ -7,19 +7,18 @@ This library is in early development, and the API can change.
 
 ## Usage
 
-The library is not published yet. To use it, put a copy next to your package,
-and declare both in a `workspace.blood` file in their common directory:
+Add the library to your `package.blood` with file access. Use the commit that you
+want as `rev`:
 
 ```blood
-Workspace { members: ["my-app", "maxminddb-blood"] }
+deps: [Dep {
+    name: "maxminddb"
+    source: .Git { url: "https://github.com/oschwald/maxminddb-blood", rev: "COMMIT", path: "maxminddb" }
+    caps: [.Fs]
+}]
 ```
 
-Then add the library to your `package.blood` with file access, and run
-`blood pkg lock`:
-
-```blood
-deps: [Dep { name: "maxminddb", caps: [.Fs] }]
-```
+Then run `blood pkg lock`.
 
 Derive `maxminddb.Record` for a struct with the fields that you need. The reader
 skips the rest of the record without copying it.

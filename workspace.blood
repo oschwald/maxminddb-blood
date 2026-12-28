@@ -1,1 +1,1 @@
-Workspace { members: [".", "examples/lookup"] }
+Workspace { members: ["maxminddb", "examples/lookup"] }
