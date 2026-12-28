@@ -86,17 +86,8 @@ pub fn Reader.lookup(r: Reader, ip: std.sys.IpAddr) -> LookupResult from { r } f
         },
     }
 
-    let section = r.data.view_of()[r.data_start..r.data_end]
-    if found.record < node_count { fail unusable("the search tree is deeper than the address") }
-    let offset: Option<u64> = .None
-    if found.record > node_count {
-        let past = (found.record - node_count).to_u64()
-        if past < SEPARATOR_SIZE || past - SEPARATOR_SIZE >= section.len() {
-            fail unusable("a search tree record leads outside the data section")
-        }
-        offset = .Some(past - SEPARATOR_SIZE)
-    }
-    LookupResult { section, base: r.data_start, offset, network }
+    if found.record < node_count { fail too_deep_tree() }
+    result_at(r, found.record, network)?
 }
 
 /// Whether the network has a record.
@@ -153,6 +144,25 @@ priv fn descend(data: [u8], m: Metadata, from: Descent, high: u64, low: u64, to:
     }
     Descent { record: record.to_u32(), depth: depth.to_u32() }
 }
+
+/// The result for a record that is not a node.
+@inline(always)
+priv fn result_at(r: Reader, record: u32, network: Network) -> LookupResult from { r } fails { Error } {
+    let node_count = r.metadata.node_count
+    let section = r.data.view_of()[r.data_start..r.data_end]
+    let offset: Option<u64> = .None
+    if record > node_count {
+        let past = (record - node_count).to_u64()
+        if past < SEPARATOR_SIZE || past - SEPARATOR_SIZE >= section.len() {
+            fail unusable("a search tree record leads outside the data section")
+        }
+        offset = .Some(past - SEPARATOR_SIZE)
+    }
+    LookupResult { section, base: r.data_start, offset, network }
+}
+
+@cold
+priv fn too_deep_tree() -> Error { unusable("the search tree is deeper than the address") }
 
 /// Reads the left (0) or right (1) record of a node. Reads 4 bytes at once,
 /// which can pass the end of the tree but not the end of the separator.

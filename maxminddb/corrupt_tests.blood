@@ -141,8 +141,8 @@ test "broken double in an ignored field fails" {
     }
 }
 
-/// Opens `data`, then looks up and decodes the records of some addresses in
-/// several ways. Gives how many calls returned a record. An error is a valid
+/// Opens `data`, looks up and decodes the records of some addresses in several
+/// ways, then iterates. Gives how many calls returned a record. An error is a valid
 /// result, so the tests that use this only check that nothing traps.
 priv fn exercise(move data: Vec<u8>, addresses: Vec<str>) -> u64 fails { std.Malformed } {
     let opened: Result<Reader, Error> = try Reader.from_bytes(move data)
@@ -162,6 +162,14 @@ priv fn exercise(move data: Vec<u8>, addresses: Vec<str>) -> u64 fails { std.Mal
             for o in outcomes { if o == "value" { values += 1 } }
         }
     }
+    let options = WithinOptions {
+        include_aliased_networks: true,
+        include_networks_without_data: true,
+        skip_empty_values: true,
+    }
+    let started: Result<Networks, Error> = try reader.networks(options)
+    let .Ok(networks) = move started else { return values }
+    for _ in 0..1000 { if step(mut networks) == "the end" { break } }
     values
 }
 

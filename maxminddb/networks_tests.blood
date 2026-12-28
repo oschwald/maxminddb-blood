@@ -1,0 +1,291 @@
+namespace maxminddb
+
+/// The networks that `networks` still gives.
+priv fn collect(mut networks: Networks) -> Vec<str> fails { Error } {
+    let out: Vec<str> = []
+    while networks.next()? is .Some(result) { out.push(result.network().text()) }
+    out
+}
+
+priv fn within(r: Reader, network: str, options: WithinOptions) -> Vec<str> fails { Error } {
+    let networks = r.within(Network.parse(network)?, options)?
+    collect(mut networks)?
+}
+
+/// What the next step gives: `a network`, `the end` or an error.
+priv fn step(mut networks: Networks) -> str {
+    try { if networks.next()? is .Some(_) { "a network" } else { "the end" } } catch { e => describe_error(e) }
+}
+
+/// Sets both records of a node in a tree with 24-bit records.
+priv fn set_node(mut data: Vec<u8>, node: u64, left: u64, right: u64) {
+    for i in 0..3 {
+        data[node * 6 + i] = ((left >> (16 - 8 * i)) & 255).to_u8()
+        data[node * 6 + 3 + i] = ((right >> (16 - 8 * i)) & 255).to_u8()
+    }
+}
+
+/// Networks in the test databases for IPv4 and for both versions.
+priv fn ipv4_networks() -> Vec<str> {
+    ["1.1.1.1/32", "1.1.1.2/31", "1.1.1.4/30", "1.1.1.8/29", "1.1.1.16/28", "1.1.1.32/32"]
+}
+
+priv fn ipv6_networks() -> Vec<str> {
+    ["::1:ffff:ffff/128", "::2:0:0/122", "::2:0:40/124", "::2:0:50/125", "::2:0:58/127"]
+}
+
+test "within gives the networks in a range" {
+    let cases: Vec<(str, str, Vec<str>)> = [
+        ("0.0.0.0/0", "ipv4", ipv4_networks()),
+        ("1.1.1.1/30", "ipv4", ["1.1.1.1/32", "1.1.1.2/31"]),
+        ("1.1.1.2/31", "ipv4", ["1.1.1.2/31"]),
+        ("1.1.1.1/32", "ipv4", ["1.1.1.1/32"]),
+        ("1.1.1.3/32", "ipv4", ["1.1.1.2/31"]),
+        ("1.1.1.19/32", "ipv4", ["1.1.1.16/28"]),
+        ("255.255.255.0/24", "ipv4", []),
+        ("1.1.1.4/30", "ipv4", ["1.1.1.4/30"]),
+        ("1.1.1.1/32", "mixed", ["1.1.1.1/32"]),
+        ("255.255.255.0/24", "mixed", []),
+        ("0.0.0.0/0", "mixed", ipv4_networks()),
+        ("::1.1.1.0/126", "mixed", ["1.1.1.1/32", "1.1.1.2/31"]),
+        ("1.1.1.16/28", "mixed", ["1.1.1.16/28"]),
+        ("::1:ffff:ffff/128", "ipv6", ["::1:ffff:ffff/128"]),
+        ("::/0", "ipv6", ipv6_networks()),
+        ("::2:0:40/123", "ipv6", ["::2:0:40/124", "::2:0:50/125", "::2:0:58/127"]),
+        ("::ffff:ffff:ff00/120", "ipv6", []),
+    ]
+    provide { std.sys.Host } {
+        for size in [24u64, 28, 32] {
+            for case in cases {
+                let reader = open_test("MaxMind-DB-test-${case.1}-$size")?
+                assert within(reader, case.0, WithinOptions {})? == case.2
+            }
+        }
+    }
+}
+
+test "networks skips aliases unless asked" {
+    provide { std.sys.Host } {
+        let reader = open_test("MaxMind-DB-test-mixed-24")?
+        let once = ipv4_networks()
+        for n in ipv6_networks() { once.push(n.clone()) }
+        let networks = reader.networks(WithinOptions {})?
+        assert collect(mut networks)? == once
+        assert within(reader, "::ffff:0:0/96", WithinOptions {})?.is_empty()
+
+        let options = WithinOptions { include_aliased_networks: true }
+        let mapped = within(reader, "::ffff:0:0/96", options)?
+        assert mapped.len() == 6
+        assert mapped[0] == "::ffff:1.1.1.1/128" && mapped[4] == "::ffff:1.1.1.16/124"
+        // This range starts below the alias.
+        assert within(reader, "::ffff:1.1.1.0/120", WithinOptions {})? == mapped
+        let all = reader.networks(options)?
+        let names = collect(mut all)?
+        assert names.len() == 29
+        assert names[17] == "2001:0:101:101::/64" && names[28] == "2002:101:120::/48"
+    }
+}
+
+test "networks without a record are included if asked" {
+    provide { std.sys.Host } {
+        let reader = open_test("MaxMind-DB-test-mixed-24")?
+        let networks = reader.within(Network.parse("1.0.0.0/8")?, WithinOptions { include_networks_without_data: true })?
+        let found: Vec<str> = []
+        let empty: Vec<str> = []
+        while networks.next()? is .Some(result) {
+            if result.has_data() { found.push(result.network().text()) } else { empty.push(result.network().text()) }
+        }
+        assert found == ipv4_networks()
+        assert empty == [
+            "1.0.0.0/16", "1.1.0.0/24", "1.1.1.0/32", "1.1.1.33/32", "1.1.1.34/31", "1.1.1.36/30", "1.1.1.40/29",
+            "1.1.1.48/28", "1.1.1.64/26", "1.1.1.128/25", "1.1.2.0/23", "1.1.4.0/22", "1.1.8.0/21", "1.1.16.0/20",
+            "1.1.32.0/19", "1.1.64.0/18", "1.1.128.0/17", "1.2.0.0/15", "1.4.0.0/14", "1.8.0.0/13", "1.16.0.0/12",
+            "1.32.0.0/11", "1.64.0.0/10", "1.128.0.0/9",
+        ]
+    }
+}
+
+test "empty records are skipped if asked" {
+    provide { std.sys.Host } {
+        let reader = open_test("GeoIP2-Anonymous-IP-Test")?
+        let all: u64 = 0
+        let empty: u64 = 0
+        let networks = reader.networks(WithinOptions {})?
+        while networks.next()? is .Some(result) {
+            all += 1
+            if result.decode<std.BTreeMap<str, bool>>()? is .Some(record) && record.len() == 0 { empty += 1 }
+        }
+        let kept = reader.networks(WithinOptions { skip_empty_values: true })?
+        assert empty > 0 && empty < all
+        assert collect(mut kept)?.len() == all - empty
+    }
+}
+
+test "skipping empty records keeps networks without a record" {
+    provide { std.sys.Host } {
+        let reader = open_test("GeoIP2-Anonymous-IP-Test")?
+        let options = WithinOptions { include_networks_without_data: true }
+        let without: u64 = 0
+        let all = reader.networks(options)?
+        while all.next()? is .Some(result) { if !result.has_data() { without += 1 } }
+        options.skip_empty_values = true
+        let kept: u64 = 0
+        let networks = reader.networks(options)?
+        while networks.next()? is .Some(result) {
+            if result.decode<std.BTreeMap<str, bool>>()? is .Some(record) {
+                assert record.len() > 0
+            } else {
+                kept += 1
+            }
+        }
+        assert without > 0 && kept == without
+    }
+}
+
+test "each network is the one that lookup gives" {
+    provide { std.sys.Host } {
+        for name in ["GeoIP2-City-Test", "MaxMind-DB-test-ipv4-28", "MaxMind-DB-test-mixed-32"] {
+            let reader = open_test(name)?
+            let options = WithinOptions { include_aliased_networks: true, include_networks_without_data: true }
+            let networks = reader.networks(options)?
+            let count: u64 = 0
+            while networks.next()? is .Some(result) {
+                let same = reader.lookup(result.network().address())?
+                assert same.network() == result.network() && same.offset() == result.offset()
+                count += 1
+            }
+            assert count > 6
+        }
+    }
+}
+
+test "a tree without an IPv4 part gives its IPv6 network" {
+    provide { std.sys.Host } {
+        let reader = open_test("MaxMind-DB-no-ipv4-search-tree")?
+        for range in ["::/0", "::/64", "0.0.0.0/0", "200.0.2.1/32"] {
+            assert within(reader, range, WithinOptions {})? == ["::/64"]
+        }
+    }
+}
+
+test "an IPv4 database refuses an IPv6 range" {
+    provide { std.sys.Host } {
+        let reader = open_test("MaxMind-DB-test-ipv4-24")?
+        let error = try { let _ = within(reader, "::/0", WithinOptions {})?; "" } catch { e => describe_error(e) }
+        assert error == "InvalidInput: an IPv4 database cannot search an IPv6 network"
+    }
+}
+
+test "iteration ends at a cycle" {
+    provide { std.sys.Host } {
+        for name in ["ipv4", "ipv6"] {
+            let data = std.sys.Fs.read("${TEST_DATA}MaxMind-DB-test-$name-24.mmdb")?
+            set_node(mut data, 0, 0, 0)
+            let reader = Reader.from_bytes(move data)?
+            let networks = reader.networks(WithinOptions {})?
+            assert step(mut networks) == "InvalidDatabase: the search tree is deeper than the address"
+            assert step(mut networks) == "the end"
+        }
+    }
+}
+
+test "iteration goes on after a record outside the data section" {
+    provide { std.sys.Host } {
+        let data = std.sys.Fs.read("${TEST_DATA}MaxMind-DB-test-ipv4-24.mmdb")?
+        let nodes = Reader.from_bytes(data.clone())?.metadata().node_count.to_u64()
+        // The first valid record is 16 after the node count.
+        set_node(mut data, 0, nodes + 1, nodes + 16)
+        let reader = Reader.from_bytes(move data)?
+        let networks = reader.networks(WithinOptions {})?
+        assert step(mut networks) == "InvalidDatabase: a search tree record leads outside the data section"
+        assert collect(mut networks)? == ["128.0.0.0/1"]
+    }
+}
+
+test "iteration has a limit on visited nodes" {
+    assert max_visits(8_191) == 1_048_576
+    assert max_visits(8_193) == 1_048_704
+    assert max_visits(std.u32.MAX) == 549_755_813_760
+    provide { std.sys.Host } {
+        // Both records of each node lead to the next, so 21 nodes have 2^21 paths.
+        let data = std.sys.Fs.read("${TEST_DATA}MaxMind-DB-test-ipv4-24.mmdb")?
+        let nodes = Reader.from_bytes(data.clone())?.metadata().node_count.to_u64()
+        for i in 0..21 {
+            let next = if i == 20 { nodes } else { i + 1 }
+            set_node(mut data, i, next, next)
+        }
+        let reader = Reader.from_bytes(move data)?
+        let networks = reader.networks(WithinOptions {})?
+        assert step(mut networks) == "ResourceLimit: visited too many search tree nodes"
+        assert step(mut networks) == "the end"
+        // The range 0.0.0.0/18 leads to 3 levels, which are 7 nodes.
+        let part = reader.within(Network.parse("0.0.0.0/18")?, WithinOptions {})?
+        part.visits_left = 7
+        assert part.next()? is .None
+        for visits in [3u64, 6] {
+            let short = reader.within(Network.parse("0.0.0.0/18")?, WithinOptions {})?
+            short.visits_left = visits
+            assert step(mut short) == "ResourceLimit: visited too many search tree nodes"
+            assert step(mut short) == "the end"
+        }
+    }
+}
+
+test "looking for empty records leaves invalid ones to decode" {
+    provide { std.sys.Host } {
+        let reader = open_bad("boolean-size-2")?
+        assert within(reader, "0.0.0.0/0", WithinOptions { skip_empty_values: true })? == ["0.0.0.0/1"]
+    }
+}
+
+test "iteration goes on after an error in looking for empty records" {
+    provide { std.sys.Host } {
+        let data = std.sys.Fs.read("${TEST_DATA}MaxMind-DB-test-ipv4-24.mmdb")?
+        let nodes = Reader.from_bytes(data.clone())?.metadata().node_count.to_u64()
+        // The record at offset 0 becomes a pointer to a pointer at offset 2.
+        // Offset 4 has a valid string.
+        let pointers: [u8; 4] = [0x20, 2, 0x20, 0]
+        for i in 0..4 { data[nodes * 6 + 16 + i] = pointers[i] }
+        set_node(mut data, 0, nodes + 16, nodes + 20)
+        let reader = Reader.from_bytes(move data)?
+        let networks = reader.networks(WithinOptions { skip_empty_values: true })?
+        assert step(mut networks) == "InvalidDatabase: pointer to another pointer"
+        assert collect(mut networks)? == ["128.0.0.0/1"]
+    }
+}
+
+test "a cycle to the root is not an alias" {
+    provide { std.sys.Host } {
+        let data = std.sys.Fs.read("${TEST_DATA}MaxMind-DB-test-ipv6-24.mmdb")?
+        set_node(mut data, 0, 0, 0)
+        let reader = Reader.from_bytes(move data)?
+        let networks = reader.within(Network.parse("8000::/1")?, WithinOptions {})?
+        assert step(mut networks) == "InvalidDatabase: the search tree is deeper than the address"
+    }
+}
+
+test "a record for the whole IPv4 part is an IPv6 network" {
+    provide { std.sys.Host } {
+        let data = std.sys.Fs.read("${TEST_DATA}MaxMind-DB-test-ipv6-24.mmdb")?
+        let nodes = Reader.from_bytes(data.clone())?.metadata().node_count.to_u64()
+        for i in 0..96 { set_node(mut data, i, if i == 95 { nodes + 16 } else { i + 1 }, nodes) }
+        let reader = Reader.from_bytes(move data)?
+        assert within(reader, "::/0", WithinOptions {})? == ["::/96"]
+        assert within(reader, "1.1.1.1/32", WithinOptions {})? == ["::/96"]
+        assert reader.lookup(address("1.1.1.1")?)?.network().text() == "::/96"
+    }
+}
+
+test "a pointer to an empty map or array is an empty record" {
+    // A pointer to offset 2 and the value there: {}, [], "" and {"": ""}.
+    let cases: Vec<(Vec<u8>, bool)> = [
+        ([0x20, 2, 0xE0], true),
+        ([0x20, 2, 0x00, 4], true),
+        ([0x20, 2, 0x40], false),
+        ([0x20, 2, 0xE1, 0x40, 0x40], false),
+    ]
+    let network = Network.parse("::/0")?
+    for case in cases {
+        assert has_empty_value(LookupResult { section: case.0, base: 0, offset: .Some(0), network })? == case.1
+    }
+}

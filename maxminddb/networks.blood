@@ -1,0 +1,191 @@
+namespace maxminddb
+
+/// The smallest limit on the nodes that an iteration can visit.
+priv const MIN_VISITS: u64 = 1048576
+/// The number of visits for each node, if that gives more.
+priv const VISITS_PER_NODE: u64 = 128
+
+/// Which networks `Reader.networks` and `Reader.within` give. By default, they
+/// skip networks without a record and IPv6 aliases of IPv4 networks.
+@derive(Copy, Eq, Show)
+pub struct WithinOptions {
+    /// Also visit the IPv4 part of the tree through the other IPv6 prefixes that
+    /// lead to it, such as `::ffff:0:0/96` and `2002::/16`. This gives IPv6
+    /// networks, such as `::ffff:1.1.1.0/120`.
+    ///
+    /// A range that starts below such a prefix gives these networks even if this
+    /// is `false`.
+    pub include_aliased_networks: bool = false,
+    /// Also give the networks that have no record.
+    pub include_networks_without_data: bool = false,
+    /// Skip records that are an empty map or an empty array.
+    pub skip_empty_values: bool = false,
+}
+
+/// Gives networks in the order of their addresses. Call `next` in a loop:
+///
+/// ```blood
+/// let networks = reader.networks(maxminddb.WithinOptions {})?
+/// while networks.next()? is .Some(result) { }
+/// ```
+pub struct Networks {
+    priv reader: view Reader,
+    priv options: WithinOptions,
+    /// The parts of the tree that are left. The next one is last.
+    priv stack: Vec<Branch>,
+    /// How many more nodes `next` can visit.
+    priv visits_left: u64,
+}
+
+/// A record in the search tree and the `depth` address bits that lead to it.
+/// The bits start at the top of `high` and continue in `low`.
+@derive(Copy)
+priv struct Branch { record: u32, depth: u32, high: u64, low: u64 }
+
+/// The networks in the database that `options` selects.
+pub fn Reader.networks(r: Reader, options: WithinOptions) -> Networks from { r } fails { Error } {
+    let all: std.sys.IpAddr = if r.metadata.ip_version == 6 {
+        .V6(std.sys.Ipv6Addr.UNSPECIFIED)
+    } else {
+        .V4(std.sys.Ipv4Addr.from_bits(0))
+    }
+    r.within(network_containing(all, 0), options)?
+}
+
+/// The networks in a range that `options` selects. If the range is inside a
+/// larger network, gives that whole network.
+///
+/// In an IPv6 database, the networks below `::/96` are IPv4 networks, and an
+/// IPv4 range is searched there. If the tree ends before its IPv4 part, an IPv4
+/// range gives an IPv6 network.
+pub fn Reader.within(r: Reader, range: Network, options: WithinOptions) -> Networks from { r } fails { Error } {
+    let from = Descent { record: 0, depth: 0 }
+    let high: u64 = 0
+    let low: u64 = 0
+    let to = range.prefix().to_u64()
+    match range.address() {
+        .V4(v4) => {
+            let bits = v4.bits().to_u64()
+            if r.metadata.ip_version == 6 {
+                from = r.ipv4_start
+                low = bits
+                to += 96
+            } else {
+                high = bits << 32
+            }
+        },
+        .V6(v6) => {
+            if r.metadata.ip_version == 4 {
+                fail Error.InvalidInput { message: "an IPv4 database cannot search an IPv6 network" }
+            }
+            let octets = v6.octets()
+            high = std.bytes.load_u64_be(octets, 0)
+            low = std.bytes.load_u64_be(octets, 8)
+        },
+    }
+    let found = descend(r.data, r.metadata, from, high, low, to)
+    let stack: Vec<Branch> = [Branch { record: found.record, depth: found.depth, high, low }]
+    Networks { reader: r, options, stack, visits_left: max_visits(r.metadata.node_count) }
+}
+
+/// The next network, or `.None` after the last one. The result borrows from
+/// `n`, so use it before the next call.
+///
+/// After an error in one record, the next call goes on with the next network.
+/// Two errors end the iteration, so later calls give `.None`:
+///
+/// - `InvalidDatabase`, if the tree is deeper than the address
+/// - `ResourceLimit`, after visiting 128 times as many nodes as the database has
+///   (at least 1,048,576). A valid database can only reach that limit if very
+///   many networks share nodes.
+///
+/// One call can use all of these visits if it finds no network to give.
+pub fn Networks.next(mut n: Networks) -> Option<LookupResult> from { n } fails { Error } {
+    let node_count = n.reader.metadata.node_count
+    let bits: u32 = if n.reader.metadata.ip_version == 6 { 128 } else { 32 }
+    loop {
+        let branch = n.stack.pop() catch { std.NotFound { .. } => return .None }
+        while branch.record < node_count {
+            if is_skipped_alias(n, branch) { break }
+            if branch.depth >= bits {
+                n.stack.clear()
+                fail too_deep_tree()
+            }
+            if n.visits_left == 0 {
+                n.stack.clear()
+                fail Error.ResourceLimit { message: "visited too many search tree nodes", offset: .None, path: .None }
+            }
+            n.visits_left -= 1
+            n.stack.push(child(n.reader, branch, 1))
+            branch = child(n.reader, branch, 0)
+        }
+        if branch.record < node_count { continue }
+        if branch.record == node_count && !n.options.include_networks_without_data { continue }
+
+        let result = result_at(n.reader, branch.record, branch_network(n.reader, branch))?
+        if n.options.skip_empty_values && has_empty_value(result)? { continue }
+        return .Some(result)
+    }
+}
+
+/// The number of nodes that an iteration can visit.
+priv fn max_visits(node_count: u32) -> u64 {
+    std.num.max(node_count.to_u64() * VISITS_PER_NODE, MIN_VISITS)
+}
+
+/// Whether the branch is the IPv4 part of the tree under another prefix, and
+/// the options leave that out.
+priv fn is_skipped_alias(n: Networks, b: Branch) -> bool {
+    !n.options.include_aliased_networks
+        && n.reader.metadata.ip_version == 6
+        && b.record == n.reader.ipv4_start.record
+        && b.record != 0
+        && !is_ipv4(b)
+}
+
+/// Whether the address bits are in `::/96`.
+priv fn is_ipv4(b: Branch) -> bool { b.high == 0 && b.low <= 0xFFFFFFFF }
+
+/// The branch for the next address bit.
+@inline(always)
+priv fn child(r: Reader, b: Branch, bit: u64) -> Branch {
+    let next = b
+    next.record = read_record(r.data, r.metadata.record_size, b.record.to_u64(), bit).to_u32()
+    next.depth = b.depth + 1
+    if b.depth < 64 {
+        next.high = b.high | (bit << (63 - b.depth))
+    } else {
+        next.low = b.low | (bit << (127 - b.depth))
+    }
+    next
+}
+
+priv fn branch_network(r: Reader, b: Branch) -> Network {
+    if r.metadata.ip_version == 4 {
+        return network_containing(.V4(std.sys.Ipv4Addr.from_bits((b.high >> 32).to_u32())), b.depth.to_u8())
+    }
+    if b.depth >= 96 && is_ipv4(b) && r.ipv4_start.record < r.metadata.node_count {
+        return network_containing(.V4(std.sys.Ipv4Addr.from_bits(b.low.to_u32())), (b.depth - 96).to_u8())
+    }
+    let octets: [u8; 16] = [0u8; 16]
+    for i in 0..8 {
+        octets[i] = ((b.high >> (56 - 8 * i)) & 255).to_u8()
+        octets[i + 8] = ((b.low >> (56 - 8 * i)) & 255).to_u8()
+    }
+    network_containing(.V6(std.sys.Ipv6Addr.from_octets(octets)), b.depth.to_u8())
+}
+
+/// Whether the record is an empty map or an empty array. Does not check other
+/// types, because `decode` reports what is wrong with them.
+priv fn has_empty_value(l: LookupResult) -> bool fails { Error } {
+    let .Some(at) = l.offset else { return false }
+    let c = cursor_at(at, l.base)
+    let token = read_token(l.section, mut c)?
+    if token.number == kind_number(.Pointer).to_u16() {
+        c.at = pointer_target(l.section, mut c, new_header(.Pointer, token.size))?
+        token = read_token(l.section, mut c)?
+        if token.number == kind_number(.Pointer).to_u16() { fail invalid(c, "pointer to another pointer") }
+    }
+    let number = token.number.to_u8()
+    token.size == 0 && (number == kind_number(.Map) || number == kind_number(.Array))
+}
