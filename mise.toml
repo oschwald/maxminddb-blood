@@ -8,3 +8,4 @@ locked = true
 "github:houseabsolute/precious" = "latest"
 node = "latest"
 "npm:prettier" = "latest"
+rust = "latest"

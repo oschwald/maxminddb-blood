@@ -1,0 +1,101 @@
+namespace maxminddb
+
+priv fn address(text: str) -> std.sys.IpAddr fails { std.Malformed } { std.sys.IpAddr.parse(text)? }
+
+/// The error that looking up `text` gives.
+priv fn lookup_error(r: Reader, text: str) -> str fails { std.Malformed } {
+    let ip = address(text)?
+    try { let _ = r.lookup(ip)?; "no error" } catch { e => describe_error(e) }
+}
+
+test "lookup returns the matched network" {
+    let cases: Vec<(str, str, str, bool)> = [
+        ("1.1.1.1", "MaxMind-DB-test-ipv6-32", "1.0.0.0/8", false),
+        ("::1:ffff:ffff", "MaxMind-DB-test-ipv6-24", "::1:ffff:ffff/128", true),
+        ("::2:0:1", "MaxMind-DB-test-ipv6-24", "::2:0:0/122", true),
+        ("1.1.1.1", "MaxMind-DB-test-ipv4-24", "1.1.1.1/32", true),
+        ("1.1.1.3", "MaxMind-DB-test-ipv4-24", "1.1.1.2/31", true),
+        ("1.1.1.3", "MaxMind-DB-test-ipv4-28", "1.1.1.2/31", true),
+        ("1.1.1.3", "MaxMind-DB-test-ipv4-32", "1.1.1.2/31", true),
+        ("1.1.1.3", "MaxMind-DB-test-decoder", "1.1.1.0/24", true),
+        ("::ffff:1.1.1.128", "MaxMind-DB-test-decoder", "::ffff:1.1.1.0/120", true),
+        ("::1.1.1.128", "MaxMind-DB-test-decoder", "::101:100/120", true),
+        ("200.0.2.1", "MaxMind-DB-no-ipv4-search-tree", "::/64", true),
+        ("::200.0.2.1", "MaxMind-DB-no-ipv4-search-tree", "::/64", true),
+        ("0:0:0:0:ffff:ffff:ffff:ffff", "MaxMind-DB-no-ipv4-search-tree", "::/64", true),
+        ("ef00::", "MaxMind-DB-no-ipv4-search-tree", "8000::/1", false),
+        ("89.160.20.254", "GeoIP2-City-Test", "89.160.20.128/25", true),
+        ("2c0f:ff00::1", "GeoIP2-City-Test", "2c00::/6", false),
+        ("2001:218:85a3::8a2e:370:7334", "GeoIP2-City-Test", "2001:218::/32", true),
+    ]
+    provide { std.sys.Host } {
+        for case in cases {
+            let reader = open_test(case.1)?
+            let result = reader.lookup(address(case.0)?)?
+            assert "${case.0} in ${case.1}: ${result.network().text()}" == "${case.0} in ${case.1}: ${case.2}"
+            assert result.has_data() == case.3
+            assert result.offset().is_some() == case.3
+        }
+    }
+}
+
+test "every record size leads to the right record" {
+    provide { std.sys.Host } {
+        for size in [24u64, 28, 32] {
+            let reader = open_test("MaxMind-DB-test-mixed-$size")?
+            assert reader.lookup(address("1.1.1.3")?)?.decode_path<str>([.Key("ip")])? == .Some("::1.1.1.2")
+            assert reader.lookup(address("::2:0:1")?)?.decode_path<str>([.Key("ip")])? == .Some("::2:0:0")
+        }
+    }
+}
+
+test "network gives its address and prefix" {
+    provide { std.sys.Host } {
+        let network = open_test("GeoIP2-City-Test")?.lookup(address("89.160.20.254")?)?.network()
+        assert network.address() == address("89.160.20.128")?
+        assert network.prefix() == 25
+    }
+}
+
+test "addresses in one network share an offset" {
+    provide { std.sys.Host } {
+        let reader = open_test("GeoIP2-City-Test")?
+        let a = reader.lookup(address("89.160.20.128")?)?
+        let b = reader.lookup(address("89.160.20.254")?)?
+        assert a.offset() == b.offset()
+    }
+}
+
+test "ipv6 address in an ipv4 database" {
+    provide { std.sys.Host } {
+        let reader = open_test("MaxMind-DB-test-ipv4-24")?
+        assert lookup_error(reader, "::1")? == "InvalidInput: an IPv4 database cannot look up an IPv6 address"
+    }
+}
+
+test "corrupt trees fail" {
+    provide { std.sys.Host } {
+        let outside = open_bad("record-points-at-metadata-marker")?
+        assert lookup_error(outside, "128.0.0.1")? == "InvalidDatabase: a search tree record leads outside the data section"
+        let deep = open_bad("search-tree-deeper-than-address")?
+        assert lookup_error(deep, "0.0.0.0")? == "InvalidDatabase: the search tree is deeper than the address"
+    }
+}
+
+test "records inside the separator fail" {
+    let names: Vec<str> = ["separator-record-min-left", "separator-record-max-left"]
+    provide { std.sys.Host } {
+        for name in names {
+            let reader = open_bad(name)?
+            assert lookup_error(reader, "0.0.0.0")? == "InvalidDatabase: a search tree record leads outside the data section"
+        }
+        let right = open_bad("separator-record-min-right")?
+        assert lookup_error(right, "128.0.0.0")? == "InvalidDatabase: a search tree record leads outside the data section"
+    }
+}
+
+test "28-bit records use the high bits of the middle byte" {
+    let nodes: Vec<u8> = [0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 0xAB, 4, 5, 6]
+    assert read_record(nodes, 28, 1, 0) == 0xA010203
+    assert read_record(nodes, 28, 1, 1) == 0xB040506
+}

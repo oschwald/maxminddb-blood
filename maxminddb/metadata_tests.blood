@@ -1,0 +1,241 @@
+namespace maxminddb
+
+priv const TEST_DATA: str = "test-data/test-data/"
+priv const BAD_DATA: str = "test-data/bad-data/libmaxminddb/libmaxminddb-"
+
+priv fn open_test(name: str) -> Reader needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    Reader.open("${TEST_DATA}${name}.mmdb")?
+}
+
+priv fn open_bad(name: str) -> Reader needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    Reader.open("${BAD_DATA}${name}.mmdb")?
+}
+
+/// The variant and message of the error that opening `data` gives.
+priv fn open_error(move data: Vec<u8>) -> str { describe(try Reader.from_bytes(move data)) }
+
+priv fn describe(r: Result<Reader, Error>) -> str {
+    match r {
+        .Ok(_) => "no error",
+        .Err(e) => describe_error(e),
+    }
+}
+
+priv fn describe_error(e: Error) -> str {
+    match e {
+        .InvalidDatabase { message, .. } => "InvalidDatabase: $message",
+        .Decoding { message, .. } => "Decoding: $message",
+        .ResourceLimit { message, .. } => "ResourceLimit: $message",
+        .InvalidInput { message } => "InvalidInput: $message",
+    }
+}
+
+test "metadata of each record size and ip version" {
+    let versions: Vec<u16> = [4, 6]
+    let sizes: Vec<u16> = [24, 28, 32]
+    provide { std.sys.Host } {
+        for version in versions {
+            for size in sizes {
+                let reader = open_test("MaxMind-DB-test-ipv${version}-${size}")?
+                let m = reader.metadata()
+                assert m.binary_format_major_version == 2
+                assert m.binary_format_minor_version == 0
+                assert m.build_epoch >= 1397457605
+                assert m.database_type == "Test"
+                assert m.description.get_cloned("en") == .Some("Test Database")
+                assert m.description.get_cloned("zh") == .Some("Test Database Chinese")
+                assert m.languages == ["en", "zh"]
+                assert m.ip_version == version
+                assert m.record_size == size
+                assert m.node_count == (if version == 4 { 139 } else { 376 })
+            }
+        }
+    }
+}
+
+test "metadata can use pointers" {
+    provide { std.sys.Host } {
+        let reader = open_test("MaxMind-DB-test-metadata-pointers")?
+        let m = reader.metadata()
+        assert m.database_type == "Lots of pointers in metadata"
+        let languages: Vec<str> = ["en", "es", "zh"]
+        for language in languages {
+            assert m.description.get_cloned(language) == .Some("Lots of pointers in metadata")
+        }
+    }
+}
+
+test "largest build epoch is accepted" {
+    provide { std.sys.Host } {
+        assert open_bad("uint64-max-epoch")?.metadata().build_epoch == 18446744073709551615
+    }
+}
+
+test "malformed files do not open" {
+    let names: Vec<str> = [
+        "no-data-separator",
+        "short-data-separator",
+        "no-search-tree",
+        "metadata-truncated-size",
+        "metadata-marker-only",
+        "non-string-description-key",
+    ]
+    provide { std.sys.Host } {
+        for name in names {
+            let error = open_error(std.sys.Fs.read("${BAD_DATA}${name}.mmdb")?)
+            assert error.starts_with("InvalidDatabase: ")
+        }
+        let count = std.sys.Fs.read("${TEST_DATA}GeoIP2-City-Test-Invalid-Node-Count.mmdb")?
+        assert open_error(move count).starts_with("InvalidDatabase: ")
+    }
+}
+
+test "repeated metadata keys are refused" {
+    let cases: Vec<(str, str)> = [
+        ("repeated-metadata-key", "database_type"),
+        ("repeated-node-count", "node_count"),
+        ("repeated-pointer-key", "database_type"),
+        ("repeated-description-key", "en"),
+    ]
+    provide { std.sys.Host } {
+        for case in cases {
+            let error = open_error(std.sys.Fs.read("${BAD_DATA}${case.0}.mmdb")?)
+            assert error == "Decoding: duplicate metadata key `${case.1}`"
+        }
+    }
+}
+
+test "unsupported version is reported before other errors" {
+    provide { std.sys.Host } {
+        let error = open_error(std.sys.Fs.read("${BAD_DATA}major-version-3.mmdb")?)
+        assert error == "InvalidDatabase: unsupported format version 3, expected 2"
+
+        // The value of its key `new` has type 16. Try types on both sides of 255.
+        let extended: Vec<u8> = [0xF8, 0xF9, 0xFF]
+        for byte in extended {
+            let data = std.sys.Fs.read("${BAD_DATA}major-version-3.mmdb")?
+            let key: Vec<u8> = std.bytes.of_str("Cnew")
+            let at = std.bytes.find(data, 0, data.len(), key) + key.len() + 1
+            assert data[at] == 9
+            data[at] = byte
+            assert open_error(move data) == error
+        }
+    }
+}
+
+test "metadata has a payload limit" {
+    provide { std.sys.Host } {
+        let data = std.sys.Fs.read("${TEST_DATA}MaxMind-DB-test-metadata-payload-limit.mmdb")?
+        assert open_error(move data).starts_with("ResourceLimit: ")
+    }
+}
+
+test "files without a marker do not open" {
+    let message = "InvalidDatabase: no metadata marker, so this is not a MaxMind DB file"
+    let empty: Vec<u8> = []
+    let short: Vec<u8> = [0xAB, 0xCD, 0xEF]
+    assert open_error(move empty) == message
+    assert open_error(move short) == message
+    provide { std.sys.Host } { assert open_error(std.sys.Fs.read("README.md")?) == message }
+}
+
+test "opening a file that does not exist fails" {
+    provide { std.sys.Host } {
+        let missing = try { let _ = Reader.open("does-not-exist.mmdb")?; false } catch {
+            std.sys.IoError { .. } => true,
+            _ => ?,
+        }
+        assert missing
+    }
+}
+
+test "metadata types are exact" {
+    provide { std.sys.Host } {
+        let data = std.sys.Fs.read("${TEST_DATA}MaxMind-DB-test-ipv4-24.mmdb")?
+        let key: Vec<u8> = std.bytes.of_str("node_count")
+        let at = std.bytes.find(data, 0, data.len(), key) + key.len()
+        assert data[at] == 0xC1
+        data[at] = 0xA1
+        assert open_error(move data) == "Decoding: metadata key `node_count`: expected uint32, got uint16"
+    }
+}
+
+test "absent metadata key fails" {
+    // Rename `node_count`, which leaves an unknown key that is skipped.
+    provide { std.sys.Host } {
+        let data = std.sys.Fs.read("${TEST_DATA}MaxMind-DB-test-ipv4-24.mmdb")?
+        let key: Vec<u8> = std.bytes.of_str("node_count")
+        let at = std.bytes.find(data, 0, data.len(), key)
+        data[at] = 'x'
+        assert open_error(move data) == "Decoding: missing metadata key `node_count`"
+    }
+}
+
+test "description and languages are optional" {
+    provide { std.sys.Host } {
+        let data = std.sys.Fs.read("${TEST_DATA}MaxMind-DB-test-ipv4-24.mmdb")?
+        for name in ["description", "languages"] {
+            let key: Vec<u8> = std.bytes.of_str(name)
+            data[std.bytes.find(data, 0, data.len(), key)] = 'x'
+        }
+        let reader = Reader.from_bytes(move data)?
+        assert reader.metadata().description.is_empty()
+        assert reader.metadata().languages.is_empty()
+    }
+}
+
+test "unknown metadata keys must be unique" {
+    provide { std.sys.Host } {
+        let one: Vec<u8> = [0x41, 'x', 0xA1, 1]
+        assert Reader.from_bytes(with_metadata(1, one)?)?.metadata().ip_version == 4
+
+        let two: Vec<u8> = [0x41, 'x', 0xA1, 1, 0x41, 'x', 0xA1, 2]
+        assert open_error(with_metadata(2, two)?) == "Decoding: duplicate metadata key `x`"
+
+        // The second key is a pointer to the first.
+        let at = with_metadata(0, [])?
+        let offset = at.len() - find_marker(at)? - MARKER.len()
+        let pointed: Vec<u8> = [0x41, 'x', 0xA1, 1, 0x20 | (offset >> 8).to_u8(), (offset & 255).to_u8(), 0xA1, 2]
+        assert open_error(with_metadata(2, pointed)?) == "Decoding: duplicate metadata key `x`"
+    }
+}
+
+/// A valid database with `count` more metadata entries, which `entries` holds.
+priv fn with_metadata(count: u8, entries: [u8]) -> Vec<u8>
+    needs { std.sys.Fs }
+    fails { Error, std.sys.IoError } {
+    let data = std.sys.Fs.read("${TEST_DATA}MaxMind-DB-test-ipv4-24.mmdb")?
+    data[find_marker(data)? + MARKER.len()] += count
+    for b in entries { data.push(b) }
+    data
+}
+
+test "reader checks the tree layout" {
+    assert describe_error(layout_error(Metadata.test(4, 25, 1), 1000)).contains("record size 25")
+    assert describe_error(layout_error(Metadata.test(5, 24, 1), 1000)).contains("IP version 5")
+    assert describe_error(layout_error(Metadata.test(4, 24, 0), 1000)).contains("no nodes")
+    // 1 node of 6 bytes and the 16-byte separator.
+    assert describe_error(layout_error(Metadata.test(4, 24, 1), 21)).contains("search tree")
+    assert layout(Metadata.test(4, 24, 1), 22)? == 22
+}
+
+priv fn Metadata.test(ip_version: u16, record_size: u16, node_count: u32) -> Metadata {
+    Metadata {
+        binary_format_major_version: 2,
+        binary_format_minor_version: 0,
+        build_epoch: 0,
+        database_type: "Test",
+        description: std.BTreeMap.new(),
+        ip_version,
+        languages: [],
+        node_count,
+        record_size,
+    }
+}
+
+priv fn layout_error(m: Metadata, marker: u64) -> Error {
+    match (try layout(m, marker)) {
+        .Ok(_) => Error.InvalidInput { message: "no error" },
+        .Err(e) => e.clone(),
+    }
+}

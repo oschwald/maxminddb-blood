@@ -1,0 +1,7 @@
+/// Reader for the MaxMind DB file format used by GeoIP2 and GeoLite2 databases.
+///
+/// Open a database with `Reader.open`, then call `Reader.lookup` with an
+/// address. `LookupResult.decode` gives the record as a type that derives
+/// `Record`, and `LookupResult.decode_path` gives one value from it.
+/// `maxminddb.geoip2` has record types for the GeoIP2 and GeoLite2 databases.
+namespace maxminddb

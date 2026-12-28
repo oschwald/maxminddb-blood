@@ -1,0 +1,231 @@
+namespace maxminddb
+
+@derive(maxminddb.Record)
+priv struct Every {
+    array: Vec<u32>,
+    boolean: bool,
+    bytes: Blob,
+    double: f64,
+    float: f32,
+    int32: i32,
+    map: Outer,
+    uint16: u16,
+    uint32: u32,
+    uint64: u64,
+    uint128: uint.U128,
+    utf8_string: str,
+}
+
+@derive(maxminddb.Record)
+priv struct Outer { @maxminddb.Record(rename: "mapX") inner: Inner }
+
+@derive(maxminddb.Record)
+priv struct Inner {
+    @maxminddb.Record(rename: "arrayX") array: Vec<u32>,
+    @maxminddb.Record(rename: "utf8_stringX") text: str,
+}
+
+@derive(maxminddb.Record, Copy, Eq)
+priv struct Wide { uint16: i32, uint32: u64, uint64: uint.U128, float: f64 }
+
+/// Nested arrays of any depth. Any other value is a leaf.
+@derive(Copy)
+priv struct Tree { leaves: u64 }
+
+impl Record for Tree {
+    fn decode(data: [u8], mut c: Cursor) -> Tree fails { Error } {
+        let start = c.at
+        let o = open_value(data, mut c)?
+        if o.header.kind != .Array {
+            close_value(mut c, o)
+            c.at = start
+            skip_value(data, mut c)?
+            return Tree { leaves: 1 }
+        }
+        enter_container(mut c, o.header)?
+        let leaves: u64 = 0
+        for _ in 0..o.header.size { leaves += decode_value<Tree>(data, mut c)?.leaves }
+        leave_container(mut c)
+        close_value(mut c, o)
+        Tree { leaves }
+    }
+}
+
+/// What `decode_path` gives, as text.
+priv fn path_text(l: LookupResult, path: [PathElement]) -> str {
+    let r: Result<Option<u32>, Error> = try l.decode_path<u32>(path)
+    match r {
+        .Ok(.Some(v)) => "$v",
+        .Ok(.None) => "none",
+        .Err(.Decoding { message, path: at, .. }) => "$message at ${at ?? "no path"}",
+        .Err(e) => describe_error(e),
+    }
+}
+
+/// What decoding the record as `T` gives, without the value.
+priv fn outcome<T: Record>(l: LookupResult) -> str {
+    let r: Result<Option<T>, Error> = try l.decode<T>()
+    match r {
+        .Ok(.Some(_)) => "value",
+        .Ok(.None) => "none",
+        .Err(e) => describe_error(e),
+    }
+}
+
+test "every type decodes" {
+    provide { std.sys.Host } {
+        let reader = open_test("MaxMind-DB-test-decoder")?
+        let .Some(v) = reader.lookup(address("1.1.1.0")?)?.decode<Every>()? else { fail Error.InvalidInput { message: "no record" } }
+        assert v.array == [1, 2, 3]
+        assert v.boolean
+        assert v.bytes.bytes == [0, 0, 0, 42]
+        assert v.double == 42.123456
+        assert v.float == 1.1
+        assert v.int32 == -268435456
+        assert v.map.inner.array == [7, 8, 9]
+        assert v.map.inner.text == "hello"
+        assert v.uint16 == 100
+        assert v.uint32 == 268435456
+        assert v.uint64 == 1152921504606846976
+        assert "${v.uint128}" == "1329227995784915872903807060280344576"
+        assert v.utf8_string == "unicode! ☯ - ♫"
+    }
+}
+
+test "numbers widen" {
+    provide { std.sys.Host } {
+        let reader = open_test("MaxMind-DB-test-decoder")?
+        let result = reader.lookup(address("1.1.1.0")?)?
+        let float: f32 = 1.1
+        assert result.decode<Wide>()? == .Some(Wide {
+            uint16: 100,
+            uint32: 268435456,
+            uint64: uint.U128.from_u64(1152921504606846976),
+            float: float.to_f64(),
+        })
+        let narrow = try { let _ = result.decode_path<i32>([.Key("uint32")])?; "no error" } catch { e => describe_error(e) }
+        assert narrow == "Decoding: expected i32, got uint32"
+    }
+}
+
+test "paths select elements" {
+    provide { std.sys.Host } {
+        let reader = open_test("MaxMind-DB-test-decoder")?
+        let r = reader.lookup(address("::1.1.1.0")?)?
+        assert r.decode_path<u16>([.Key("uint16")])? == .Some(100)
+        assert r.decode_path<str>([.Key("map"), .Key("mapX"), .Key("utf8_stringX")])? == .Some("hello")
+        assert path_text(r, [.Key("array"), .Index(0)]) == "1"
+        assert path_text(r, [.Key("array"), .Index(3)]) == "none"
+        assert path_text(r, [.Key("array"), .Index(std.u64.MAX)]) == "none"
+        assert path_text(r, [.Key("array"), .IndexFromEnd(0)]) == "3"
+        assert path_text(r, [.Key("array"), .IndexFromEnd(2)]) == "1"
+        assert path_text(r, [.Key("array"), .IndexFromEnd(3)]) == "none"
+        assert path_text(r, [.Key("array"), .IndexFromEnd(std.u64.MAX)]) == "none"
+        assert path_text(r, [.Key("map"), .Key("mapX"), .Key("arrayX"), .Index(1)]) == "8"
+        assert path_text(r, [.Key("does-not-exist"), .Index(1)]) == "none"
+        assert path_text(r, [.Key("array"), .Key("x")]) == "expected map, got array at /array/x"
+        // The error names the element that failed, not the whole path.
+        assert path_text(r, [.Key("array"), .Key("x"), .Key("y")]) == "expected map, got array at /array/x"
+        assert path_text(r, [.Key("map"), .Index(0)]) == "expected array, got map at /map/0"
+        assert path_text(r, [.Key("map"), .IndexFromEnd(0)]) == "expected array, got map at /map/-1"
+        let first = "expected array, got map at /map/-18446744073709551616"
+        assert path_text(r, [.Key("map"), .IndexFromEnd(std.u64.MAX)]) == first
+        assert path_text(r, [.Key("boolean")]) == "expected u32, got boolean at /boolean"
+    }
+}
+
+test "empty path decodes the record" {
+    provide { std.sys.Host } {
+        let reader = open_test("MaxMind-DB-test-decoder")?
+        let r = reader.lookup(address("1.1.1.0")?)?
+        assert r.decode_path<Wide>([])? == r.decode<Wide>()?
+        assert path_text(r, []) == "expected u32, got map at /"
+    }
+}
+
+test "empty array has no elements" {
+    let data: Vec<u8> = [0x00, 0x04]
+    let paths: Vec<PathElement> = [.Index(0), .IndexFromEnd(0)]
+    for element in paths {
+        let c = cursor_at(0, 0)
+        assert !enter_element(data, mut c, element)?
+    }
+}
+
+test "address without a record decodes to none" {
+    provide { std.sys.Host } {
+        let reader = open_test("GeoIP2-City-Test")?
+        let r = reader.lookup(address("2c0f:ff00::1")?)?
+        assert outcome<Wide>(r) == "none"
+        assert path_text(r, [.Key("country")]) == "none"
+    }
+}
+
+test "value limit" {
+    provide { std.sys.Host } {
+        let ip = address("1.2.3.4")?
+        let exact = open_test("MaxMind-DB-test-decoder-value-limit")?
+        let .Some(zeros) = exact.lookup(ip)?.decode<Vec<u16>>()? else { fail Error.InvalidInput { message: "no record" } }
+        assert zeros.len() == 65535
+        let over = open_test("MaxMind-DB-test-decoder-value-limit-over")?
+        let r = over.lookup(ip)?
+        assert outcome<Vec<u16>>(r) == "ResourceLimit: exceeded maximum number of data structure values"
+        assert path_text(r, []) == "expected u32, got array at /"
+        let by_path = try { let _ = r.decode_path<Vec<u16>>([])?; "no error" } catch { e => describe_error(e) }
+        assert by_path == "ResourceLimit: exceeded maximum number of data structure values"
+    }
+}
+
+test "pointer fan-out" {
+    provide { std.sys.Host } {
+        let ip = address("1.2.3.4")?
+        let heavy = open_test("MaxMind-DB-test-decoder-value-limit-pointer-heavy")?
+        let .Some(tree) = heavy.lookup(ip)?.decode<Tree>()? else { fail Error.InvalidInput { message: "no record" } }
+        assert tree.leaves == 32768
+        let dos = open_test("MaxMind-DB-test-pointer-decoder-dos")?
+        assert outcome<Tree>(dos.lookup(ip)?) == "ResourceLimit: exceeded maximum number of data structure values"
+    }
+}
+
+test "payload limit" {
+    let message = "ResourceLimit: exceeded maximum size of data structure string and bytes values"
+    let blobs: Vec<str> = [
+        "decoder-payload-limit-over",
+        "payload-amplification-dos",
+        "payload-amplification-dos-worst-case",
+    ]
+    provide { std.sys.Host } {
+        let ip = address("1.2.3.4")?
+        for name in blobs {
+            let reader = open_test("MaxMind-DB-test-${name}")?
+            assert outcome<Vec<Blob>>(reader.lookup(ip)?) == message
+        }
+        let texts = open_test("MaxMind-DB-test-payload-amplification-dos-string")?
+        assert outcome<Vec<str>>(texts.lookup(ip)?) == message
+    }
+}
+
+test "each decode starts with full limits" {
+    provide { std.sys.Host } {
+        let reader = open_test("MaxMind-DB-test-decoder-payload-limit")?
+        let r = reader.lookup(address("1.2.3.4")?)?
+        for _ in 0..2 {
+            let .Some(values) = r.decode<Vec<Blob>>()? else { fail Error.InvalidInput { message: "no record" } }
+            let total: u64 = 0
+            for v in values { total += v.bytes.len() }
+            assert total == 2097152
+        }
+    }
+}
+
+test "navigation and value share limits" {
+    provide { std.sys.Host } {
+        let reader = open_test("MaxMind-DB-test-decode-path-shared-budget")?
+        let r = reader.lookup(address("1.2.3.4")?)?
+        let path = try { let _ = r.decode_path<str>([.Key("target")])?; "no error" } catch {
+            Error.ResourceLimit { path, .. } => path.clone() ?? "no path",
+            _ => ?,
+        }
+        assert path == "/target"
+    }
+}

@@ -1,0 +1,66 @@
+namespace maxminddb
+
+/// The reason that the deriver refuses a type of this shape.
+priv fn refused(move shape: std.meta.DefShape, move type_args: Vec<std.meta.Ty>) -> str {
+    let target = std.meta.DefInfo {
+        name: "Target",
+        has_origin: true,
+        shape,
+        path: "t.Target",
+        generic_path: "",
+        type_args,
+    }
+    let derived = std.meta.DefInfo {
+        name: "Record",
+        has_origin: true,
+        shape: .Trait { fns: [] },
+        path: "maxminddb.Record",
+        generic_path: "",
+        type_args: [],
+    }
+    let schema = std.meta.Schema {
+        target: std.meta.Def { id: 0 },
+        trait_def: std.meta.Def { id: 1 },
+        defs: [target, derived],
+        types: [.Scalar { kind: .U32 }],
+        implemented: [],
+        uses: [],
+    }
+    match derive_record(schema) {
+        .Refuse { field, reason } => "$field: $reason",
+        _ => "not refused",
+    }
+}
+
+priv fn field(name: str, move attrs: Vec<std.meta.AttrArg>) -> std.meta.Field {
+    std.meta.Field {
+        name: name.clone(),
+        ty: std.meta.Ty { id: 0 },
+        born: name.clone(),
+        attrs,
+        refined: .None,
+    }
+}
+
+test "derive refuses enums" {
+    assert refused(.Enum { linear: false, variants: [] }, []).contains("struct with named fields")
+}
+
+test "derive refuses linear structs" {
+    assert refused(.Struct { linear: true, fields: [field("a", [])] }, []).contains("linear")
+}
+
+test "derive refuses generic structs" {
+    let args: Vec<std.meta.Ty> = [std.meta.Ty { id: 0 }]
+    assert refused(.Struct { linear: false, fields: [field("a", [])] }, args).contains("generic")
+}
+
+test "derive refuses tuple structs" {
+    assert refused(.Struct { linear: false, fields: [field("0", [])] }, []).contains("struct with named fields")
+}
+
+test "derive refuses two fields with one key" {
+    let renamed: Vec<std.meta.AttrArg> = [std.meta.AttrArg { key: "rename", value: .Str { value: "a" } }]
+    let fields: Vec<std.meta.Field> = [field("a", []), field("b", move renamed)]
+    assert refused(.Struct { linear: false, fields }, []) == "b: another field already uses the key `a`"
+}

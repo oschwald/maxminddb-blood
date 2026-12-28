@@ -1,0 +1,47 @@
+/// Prints the network and country code of an IP address:
+///
+///     blood run lookup.main -- DATABASE ADDRESS
+namespace lookup
+
+@derive(maxminddb.Record)
+pub struct Country { pub iso_code: Option<str> }
+
+@derive(maxminddb.Record)
+pub struct CountryRecord { pub country: Option<Country> }
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() != 2 {
+        std.sys.Stdio.eprintln("usage: lookup DATABASE ADDRESS")
+        return 2
+    }
+    let line = try {
+        let reader = maxminddb.Reader.open(args[0])?
+        describe(reader, args[1])?
+    } catch {
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("${args[1]} is not an IP address")
+            return 2
+        },
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("cannot read ${args[0]}")
+            return 1
+        },
+        e => {
+            std.sys.Stdio.eprintln(e.text())
+            return 1
+        },
+    }
+    std.sys.Stdio.write_out("$line\n")?
+    0
+}
+
+/// The network that `address` is in and its country code.
+pub fn describe(reader: maxminddb.Reader, address: str) -> str fails { maxminddb.Error, std.Malformed } {
+    let result = reader.lookup(std.sys.IpAddr.parse(address)?)?
+    let code = "no country"
+    if result.decode<CountryRecord>()? is .Some(record) {
+        if record.country is .Some(country) { code = country.iso_code ?? "no country" }
+    }
+    "${result.network().text()} $code"
+}

@@ -1,0 +1,331 @@
+namespace maxminddb
+
+priv const MAX_VALUES: u32 = 65536
+priv const MAX_PAYLOAD: u32 = 2097152
+priv const MAX_DEPTH: u32 = 512
+priv const MAX_SKIP_DEPTH: u32 = 128
+
+/// Bytes of each struct field name that do not count toward `MAX_PAYLOAD`. The
+/// limit on values already bounds them.
+priv const FREE_KEY_BYTES: u64 = 32
+
+/// A position in the data, with the limits that remain for one decode call.
+/// Derived code passes it on and does not look inside.
+pub struct Cursor {
+    /// Position in the slice that is being read.
+    priv at: u64,
+    /// File offset of that slice, for error messages.
+    priv base: u64,
+    priv values_left: u32,
+    priv payload_left: u32,
+    priv depth: u32,
+    /// Limits count from the first map or array. A single value cannot repeat.
+    priv counting: bool,
+}
+
+@derive(Copy, Eq, Show)
+priv enum Kind {
+    Pointer,
+    Text,
+    Double,
+    Bytes,
+    Uint16,
+    Uint32,
+    Map,
+    Int32,
+    Uint64,
+    Uint128,
+    Array,
+    Bool,
+    Float,
+}
+
+@derive(Copy, Eq, Show)
+priv struct Header { kind: Kind, size: u64 }
+
+/// A type number that has not been checked, and its size.
+@derive(Copy)
+priv struct Token { number: u16, size: u64 }
+
+/// A value whose pointer, if it had one, has been followed.
+@derive(Copy)
+priv struct Opened { header: Header, resume: Option<u64> }
+
+priv fn cursor_at(at: u64, base: u64) -> Cursor {
+    Cursor {
+        at,
+        base,
+        values_left: MAX_VALUES,
+        payload_left: MAX_PAYLOAD,
+        depth: 0,
+        counting: false,
+    }
+}
+
+/// Reads a value's header and follows its pointer, if it is one. Pass the
+/// result to `close_value` after reading the value.
+priv fn open_value(data: [u8], mut c: Cursor) -> Opened fails { Error } {
+    let header = read_header(data, mut c)?
+    if header.kind != .Pointer { return Opened { header, resume: .None } }
+    let target = pointer_target(data, mut c, header)?
+    let resume = c.at
+    enter_level(mut c)?
+    c.at = target
+    let pointed = read_header(data, mut c)?
+    if pointed.kind == .Pointer { fail invalid(c, "pointer to another pointer") }
+    Opened { header: pointed, resume: .Some(resume) }
+}
+
+priv fn close_value(mut c: Cursor, o: Opened) {
+    if o.resume is .Some(at) {
+        c.at = at
+        c.depth -= 1
+    }
+}
+
+/// Reads a header and checks that its type allows its size.
+priv fn read_header(data: [u8], mut c: Cursor) -> Header fails { Error } {
+    let token = read_token(data, mut c)?
+    let .Some(kind) = kind_from(token.number) else {
+        fail invalid(c, "unknown data type: ${token.number}")
+    }
+    let size = token.size
+    let fits = match kind {
+        .Double => size == 8,
+        .Float => size == 4,
+        .Uint16 => size <= 2,
+        .Uint32 | .Int32 => size <= 4,
+        .Uint64 => size <= 8,
+        .Uint128 => size <= 16,
+        .Bool => size <= 1,
+        .Pointer | .Text | .Bytes | .Map | .Array => true,
+    }
+    if !fits { fail invalid(c, "${kind_name(kind)} of size $size") }
+    Header { kind, size }
+}
+
+/// Reads a type number and size. The size of a pointer is its low 5 bits.
+priv fn read_token(data: [u8], mut c: Cursor) -> Token fails { Error } {
+    let control = read_byte(data, mut c)?
+    let number = (control >> 5).to_u16()
+    if number == 0 {
+        let extended = read_byte(data, mut c)?
+        if extended == 0 { fail invalid(c, "invalid extended type byte 0") }
+        number = extended.to_u16() + 7
+    }
+    let size = (control & 31).to_u64()
+    if number != 1 {
+        if size == 29 {
+            size = 29 + read_big_endian(data, mut c, 1)?
+        } else if size == 30 {
+            size = 285 + read_big_endian(data, mut c, 2)?
+        } else if size == 31 {
+            size = 65821 + read_big_endian(data, mut c, 3)?
+        }
+    }
+    Token { number, size }
+}
+
+priv fn read_byte(data: [u8], mut c: Cursor) -> u8 fails { Error } {
+    if c.at >= data.len() { fail invalid(c, "unexpected end of the data") }
+    let b = data[c.at]
+    c.at += 1
+    b
+}
+
+/// Where a pointer leads, checked to be inside the data.
+priv fn pointer_target(data: [u8], mut c: Cursor, h: Header) -> u64 fails { Error } {
+    let target = pointer_value(data, mut c, h)?
+    if target >= data.len() { fail invalid(c, "pointer leads outside the data") }
+    target
+}
+
+priv fn pointer_value(data: [u8], mut c: Cursor, h: Header) -> u64 fails { Error } {
+    let extra = h.size >> 3
+    let high = h.size & 7
+    if extra == 0 {
+        (high << 8) | read_big_endian(data, mut c, 1)?
+    } else if extra == 1 {
+        ((high << 16) | read_big_endian(data, mut c, 2)?) + 2048
+    } else if extra == 2 {
+        ((high << 24) | read_big_endian(data, mut c, 3)?) + 526336
+    } else {
+        read_big_endian(data, mut c, 4)?
+    }
+}
+
+/// Reads the unsigned integer that `h` describes, up to 8 bytes.
+priv fn read_uint(data: [u8], mut c: Cursor, h: Header) -> u64 fails { Error } {
+    read_big_endian(data, mut c, h.size)?
+}
+
+/// `size` must be at most 8.
+priv fn read_big_endian(data: [u8], mut c: Cursor, size: u64) -> u64 fails { Error } {
+    let out: u64 = 0
+    for b in take(data, mut c, size)? { out = (out << 8) | b.to_u64() }
+    out
+}
+
+/// Reads the content of a string or bytes value and charges it.
+priv fn read_payload(data: [u8], mut c: Cursor, h: Header) -> [u8] from { data } fails { Error } {
+    charge_payload(mut c, h.size)?
+    take(data, mut c, h.size)?
+}
+
+/// Reads a map key to match it with a struct's fields, which copies nothing.
+///
+/// Support for derived code. Do not call this function.
+pub fn read_key(data: [u8], mut c: Cursor) -> [u8] from { data } fails { Error } {
+    read_key_with(data, mut c, FREE_KEY_BYTES)?
+}
+
+/// Reads a map key for a map or a path, and charges all of it.
+priv fn read_charged_key(data: [u8], mut c: Cursor) -> [u8] from { data } fails { Error } {
+    read_key_with(data, mut c, 0)?
+}
+
+/// Follows the key's pointer, if it is one.
+priv fn read_key_with(data: [u8], mut c: Cursor, free: u64) -> [u8] from { data } fails { Error } {
+    let o = open_value(data, mut c)?
+    if o.header.kind != .Text {
+        // Report where the map holds the pointer, not where it leads.
+        if o.resume is .Some(at) { c.at = at }
+        fail invalid(c, "expected string map key, got type ${kind_number(o.header.kind)}")
+    }
+    let size = o.header.size
+    if size > free { charge_payload(mut c, size - free)? }
+    let key = take(data, mut c, size)?
+    close_value(mut c, o)
+    key
+}
+
+/// Charges the children of a map or array, then adds one level. Call it before
+/// allocating anything for the children.
+priv fn enter_container(mut c: Cursor, h: Header) fails { Error } {
+    charge_children(mut c, h)?
+    enter_level(mut c)?
+}
+
+priv fn enter_level(mut c: Cursor) fails { Error } {
+    if c.depth >= MAX_DEPTH { fail too_deep(c) }
+    c.depth += 1
+}
+
+priv fn leave_container(mut c: Cursor) { c.depth -= 1 }
+
+/// Moves past one value. A pointer is not followed.
+///
+/// Support for derived code. Do not call this function.
+pub fn skip_value(data: [u8], mut c: Cursor) fails { Error } { skip_nested(data, mut c, 0)? }
+
+priv fn skip_nested(data: [u8], mut c: Cursor, level: u32) fails { Error } {
+    let h = read_header(data, mut c)?
+    match h.kind {
+        .Pointer => { let _ = pointer_value(data, mut c, h)? },
+        .Bool => {},
+        .Map | .Array => {
+            charge_children(mut c, h)?
+            if level >= MAX_SKIP_DEPTH { fail too_deep(c) }
+            for _ in 0..child_count(h) { skip_nested(data, mut c, level + 1)? }
+        },
+        _ => { let _ = take(data, mut c, h.size)? },
+    }
+}
+
+priv fn charge_children(mut c: Cursor, h: Header) fails { Error } {
+    if !c.counting {
+        c.counting = true
+        c.values_left -= 1
+    }
+    let count = child_count(h)
+    if count > c.values_left.to_u64() {
+        fail over_limit(c, "exceeded maximum number of data structure values")
+    }
+    c.values_left -= count.to_u32()
+}
+
+priv fn child_count(h: Header) -> u64 { if h.kind == .Map { h.size * 2 } else { h.size } }
+
+priv fn charge_payload(mut c: Cursor, size: u64) fails { Error } {
+    if !c.counting { return }
+    if size > c.payload_left.to_u64() {
+        fail over_limit(c, "exceeded maximum size of data structure string and bytes values")
+    }
+    c.payload_left -= size.to_u32()
+}
+
+priv fn take(data: [u8], mut c: Cursor, size: u64) -> [u8] from { data } fails { Error } {
+    let from = c.at
+    if from > data.len() || size > data.len() - from { fail invalid(c, "unexpected end of the data") }
+    c.at = from + size
+    data[from..from + size]
+}
+
+priv fn kind_from(n: u16) -> Option<Kind> {
+    match n {
+        1 => .Some(.Pointer),
+        2 => .Some(.Text),
+        3 => .Some(.Double),
+        4 => .Some(.Bytes),
+        5 => .Some(.Uint16),
+        6 => .Some(.Uint32),
+        7 => .Some(.Map),
+        8 => .Some(.Int32),
+        9 => .Some(.Uint64),
+        10 => .Some(.Uint128),
+        11 => .Some(.Array),
+        14 => .Some(.Bool),
+        15 => .Some(.Float),
+        _ => .None,
+    }
+}
+
+priv fn kind_number(k: Kind) -> u8 {
+    match k {
+        .Pointer => 1,
+        .Text => 2,
+        .Double => 3,
+        .Bytes => 4,
+        .Uint16 => 5,
+        .Uint32 => 6,
+        .Map => 7,
+        .Int32 => 8,
+        .Uint64 => 9,
+        .Uint128 => 10,
+        .Array => 11,
+        .Bool => 14,
+        .Float => 15,
+    }
+}
+
+priv fn kind_name(k: Kind) -> str {
+    match k {
+        .Pointer => "pointer",
+        .Text => "string",
+        .Double => "double",
+        .Bytes => "bytes",
+        .Uint16 => "uint16",
+        .Uint32 => "uint32",
+        .Map => "map",
+        .Int32 => "int32",
+        .Uint64 => "uint64",
+        .Uint128 => "uint128",
+        .Array => "array",
+        .Bool => "boolean",
+        .Float => "float",
+    }
+}
+
+priv fn too_deep(c: Cursor) -> Error { invalid(c, "exceeded maximum data structure depth") }
+
+priv fn invalid(c: Cursor, message: str) -> Error {
+    Error.InvalidDatabase { message: message.clone(), offset: .Some(c.base + c.at) }
+}
+
+priv fn mismatch(c: Cursor, message: str) -> Error {
+    Error.Decoding { message: message.clone(), offset: .Some(c.base + c.at), path: .None }
+}
+
+priv fn over_limit(c: Cursor, message: str) -> Error {
+    Error.ResourceLimit { message: message.clone(), offset: .Some(c.base + c.at), path: .None }
+}

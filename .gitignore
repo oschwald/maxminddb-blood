@@ -6,3 +6,5 @@
 *.exp
 *.o
 *.obj
+
+/tests/compare/target/

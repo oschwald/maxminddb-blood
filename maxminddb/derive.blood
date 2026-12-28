@@ -1,0 +1,133 @@
+namespace maxminddb
+
+/// Writes `Record.decode` for a struct with named fields.
+///
+/// Each field gets an `Option` local. A loop reads the entries and fills the
+/// locals. The struct literal then omits the fields that have a default, so
+/// that Blood supplies it, and stored values replace those defaults.
+///
+/// Support for `@derive(maxminddb.Record)`. Do not call this function.
+pub fn derive_record(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try { build_record(s)? } catch {
+        std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason },
+    }
+}
+
+priv fn build_record(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let fields = named_fields(s)?
+    let keys = field_keys(fields)?
+
+    let entries_def = std.meta.declared_use(s, "maxminddb.Entries")?
+    let begin_map = std.meta.declared_use(s, "maxminddb.begin_map")?
+    let next_entry = std.meta.declared_use(s, "maxminddb.next_entry")?
+    let read_key = std.meta.declared_use(s, "maxminddb.read_key")?
+    let key_is = std.meta.declared_use(s, "maxminddb.key_is")?
+    let skip_value = std.meta.declared_use(s, "maxminddb.skip_value")?
+    let missing_field = std.meta.declared_use(s, "maxminddb.missing_field")?
+    let duplicate_field = std.meta.declared_use(s, "maxminddb.duplicate_field")?
+    let option = std.meta.declared_use(s, "std.Option")?
+
+    let b = std.meta.builder(s)
+    let data = std.meta.param(mut b, 0)
+    let c = std.meta.param(mut b, 1)
+    let key = std.meta.local(mut b, "r_key")
+    let entries = std.meta.local(mut b, "r_entries")
+    let result = std.meta.local(mut b, "r_result")
+
+    let steps: Vec<std.meta.Step> = []
+    let required: Vec<std.meta.FieldInit> = []
+    let stored: Vec<std.meta.Step> = []
+    let read_entry: std.meta.Expr = quote { $skip_value($data, mut $c)? }
+
+    for i in 0..fields.len() {
+        let f = fields[i].clone()
+        let ty = f.ty
+        let name = std.meta.str_lit(mut b, keys[i])
+        let local_name = std.meta.numbered("r_field", i)
+        let local = std.meta.local(mut b, local_name)
+        let local_ty = std.meta.push_ty(mut b, .Named { def: option, args: [ty] })
+        let none = std.meta.enum_unit(mut b, option, "None")
+        steps.push(.Let { name: local_name, ty: local_ty, value: none })
+
+        let args: Vec<std.meta.CallArg> = [std.meta.read_arg(data), std.meta.inout_arg(c)]
+        let read = std.meta.trait_call_typed(mut b, s.trait_def, "decode", [ty], args)
+        read_entry = quote {
+            if $key_is($key, $name) {
+                if $local is $option.Some { .. } { $duplicate_field($c, $name)? }
+                $local = $option.Some { value: $read? }
+            } else {
+                $read_entry
+            }
+        }
+
+        if f.default is .Required {
+            let absent: std.meta.Expr = if std.meta.is_instance(s, ty, "std.Option", 1) {
+                none
+            } else {
+                quote { $missing_field::<$ty>($c, $name)? }
+            }
+            let value = quote {
+                match move $local { $option.Some { value: x } => move x, $option.None => $absent }
+            }
+            required.push(std.meta.FieldInit { name: f.name.clone(), value })
+        } else {
+            let assign = quote {
+                match move $local {
+                    $option.Some { value: x } => { $result.$(f.name) = move x },
+                    $option.None => {},
+                }
+            }
+            stored.push(.Do { expr: assign })
+        }
+    }
+
+    let entries_ty = std.meta.push_ty(mut b, .Named { def: entries_def, args: [] })
+    steps.push(.Let { name: "r_entries", ty: entries_ty, value: quote { $begin_map($data, mut $c)? } })
+    let u8_ty = std.meta.push_ty(mut b, .Scalar { kind: .U8 })
+    let bytes_ty = std.meta.push_ty(mut b, .Slice { elem: u8_ty })
+    let next_key = quote { $read_key($data, mut $c)? }
+    let entry = std.meta.let_expr(mut b, "r_key", bytes_ty, next_key, read_entry)
+    steps.push(.Do { expr: quote { while $next_entry(mut $entries, mut $c) { $entry } } })
+
+    let target = s.target
+    let self_ty = std.meta.push_ty(mut b, .SelfType)
+    steps.push(.Let { name: "r_result", ty: self_ty, value: quote { $target { ..$required } } })
+    for step in stored { steps.push(step.clone()) }
+    let body = std.meta.seq(mut b, steps, result)
+    std.meta.emit(b, [std.meta.ImplFn { name: "decode", overflow: .Default, body }])
+}
+
+priv fn named_fields(s: std.meta.Schema) -> Vec<std.meta.Field> fails { std.meta.Refused } {
+    let info = std.meta.def_info(s, s.target)
+    let fields = match info.shape {
+        .Struct { linear: false, fields } => fields,
+        .Struct { linear: true, .. } => fail refuse("", "maxminddb.Record does not support linear structs"),
+        _ => fail refuse("", "maxminddb.Record needs a struct with named fields"),
+    }
+    if std.meta.is_positional(fields.view_of()) {
+        fail refuse("", "maxminddb.Record needs a struct with named fields")
+    }
+    if info.type_args.len() > 0 { fail refuse("", "maxminddb.Record does not support generic structs") }
+    for f in fields {
+        if f.refined is .Some(_) { fail refuse(f.name, "maxminddb.Record does not support refined types") }
+    }
+    fields
+}
+
+/// The database key of each field, in order.
+priv fn field_keys(fields: Vec<std.meta.Field>) -> Vec<str> fails { std.meta.Refused } {
+    let keys: Vec<str> = []
+    for f in fields {
+        let key = f.name.clone()
+        for a in f.attrs {
+            if a.key == "rename" { if a.value is .Str { value } { key = value.clone() } }
+        }
+        if keys.contains(key) { fail refuse(f.name, "another field already uses the key `$key`") }
+        keys.push(move key)
+    }
+    keys
+}
+
+priv fn refuse(field: str, reason: str) -> std.meta.Refused {
+    std.meta.Refused { field: field.clone(), reason: reason.clone() }
+}

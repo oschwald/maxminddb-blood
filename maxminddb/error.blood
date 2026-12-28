@@ -1,0 +1,37 @@
+namespace maxminddb
+
+/// Why a database could not be opened, searched, or decoded.
+///
+/// `offset` counts from the start of the file. `path` is set by
+/// `LookupResult.decode_path` and looks like `/city/names/en`.
+@derive(Eq, Show)
+pub enum Error {
+    /// The file breaks the MaxMind DB format.
+    InvalidDatabase { message: str, offset: Option<u64> },
+    /// The record does not fit the requested type, or the metadata has a
+    /// missing key, a repeated key or a value of the wrong type.
+    Decoding { message: str, offset: Option<u64>, path: Option<str> },
+    /// The record or the metadata needs more work or memory than one decode
+    /// can use.
+    ResourceLimit { message: str, offset: Option<u64>, path: Option<str> },
+    /// The caller passed an argument that this database cannot answer.
+    InvalidInput { message: str },
+}
+
+/// The message, followed by the offset and the path if they are known.
+pub fn Error.text(e: Error) -> str {
+    match e {
+        .InvalidDatabase { message, offset } => with_context(message, offset, .None),
+        .Decoding { message, offset, path } => with_context(message, offset, path),
+        .ResourceLimit { message, offset, path } => with_context(message, offset, path),
+        .InvalidInput { message } => message.clone(),
+    }
+}
+
+priv fn with_context(message: str, offset: Option<u64>, path: Option<str>) -> str {
+    let parts: Vec<str> = []
+    if offset is .Some(at) { parts.push("offset $at") }
+    if path is .Some(p) { parts.push("path $p") }
+    if parts.is_empty() { return message.clone() }
+    "$message (${std.text.join(parts, ", ")})"
+}

@@ -1,0 +1,100 @@
+namespace maxminddb
+
+@derive(std.Json)
+priv struct Expected<T> { ip: str, network: str, record: Option<T> }
+
+/// Compares every saved result for one record type. Returns how many had a
+/// record, or the first difference.
+priv fn compare<T: Record + std.Json + Eq>(name: str, file: str) -> str
+    needs { std.sys.Fs }
+    fails { Error, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let reader = open_test(file)?
+    let saved = std.sys.Fs.read_text("tests/compare/expected/${name}.json")?
+    let records: u64 = 0
+    let raw = std.json.decode<Vec<Expected<std.json.Value>>>(saved)?
+    let cases = std.json.decode<Vec<Expected<T>>>(saved)?
+    for i in 0..cases.len() {
+        let want = cases[i]
+        let result = reader.lookup(address(want.ip)?)?
+        let network = result.network().text()
+        if network != want.network {
+            return "${want.ip}: network $network, expected ${want.network}"
+        }
+        let record = result.decode<T>()?
+        if record != want.record { return "${want.ip}: the record differs" }
+        if raw[i].record is .Some(fields) {
+            // `T` skips keys that it does not know, so look for each key too.
+            let ours = std.json.decode<std.json.Value>(std.json.encode(record))?
+            if missing_key(fields, ours) is .Some(key) { return "${want.ip}: no field for `$key`" }
+            records += 1
+        }
+    }
+    "$records records"
+}
+
+/// The first key in `want`, at any depth, that `got` does not have.
+priv fn missing_key(want: std.json.Value, got: std.json.Value) -> Option<str> {
+    match (want, got) {
+        (.Object { keys, values }, .Object { .. }) => {
+            for i in 0..keys.len() {
+                let ours: Result<std.json.Value, std.NotFound> = try got.get(keys[i])
+                let .Ok(value) = ours else { return .Some(keys[i].clone()) }
+                if value is .Null { return .Some(keys[i].clone()) }
+                if missing_key(values[i], value) is .Some(key) { return .Some(key.clone()) }
+            }
+            .None
+        },
+        (.List { items: want_items }, .List { items: got_items }) => {
+            for i in 0..want_items.len() {
+                if missing_key(want_items[i], got_items[i]) is .Some(key) { return .Some(key.clone()) }
+            }
+            .None
+        },
+        _ => .None,
+    }
+}
+
+test "records match maxminddb-rust" {
+    provide { std.sys.Host } {
+        assert compare<maxminddb.geoip2.Country>("country", "GeoIP2-Country-Test")? == "385 records"
+        assert compare<maxminddb.geoip2.City>("city", "GeoIP2-City-Test")? == "250 records"
+        assert compare<maxminddb.geoip2.Enterprise>("enterprise", "GeoIP2-Enterprise-Test")? == "75 records"
+        assert compare<maxminddb.geoip2.Isp>("isp", "GeoIP2-ISP-Test")? == "2110 records"
+        assert compare<maxminddb.geoip2.ConnectionType>("connection_type", "GeoIP2-Connection-Type-Test")? == "25 records"
+        assert compare<maxminddb.geoip2.AnonymousIp>("anonymous_ip", "GeoIP2-Anonymous-IP-Test")? == "13 records"
+        assert compare<maxminddb.geoip2.DensityIncome>("density_income", "GeoIP2-DensityIncome-Test")? == "2 records"
+        assert compare<maxminddb.geoip2.Domain>("domain", "GeoIP2-Domain-Test")? == "91 records"
+        assert compare<maxminddb.geoip2.Asn>("asn", "GeoLite2-ASN-Test")? == "721 records"
+    }
+}
+
+test "city record" {
+    provide { std.sys.Host } {
+        let reader = open_test("GeoIP2-City-Test")?
+        let result = reader.lookup(address("89.160.20.112")?)?
+        let .Some(city) = result.decode<maxminddb.geoip2.City>()? else { fail Error.InvalidInput { message: "no record" } }
+        assert city.city.geoname_id == .Some(2694762)
+        assert city.city.names.english == .Some("Linköping")
+        assert city.continent.names.brazilian_portuguese == .Some("Europa")
+        assert city.country.iso_code == .Some("SE")
+        assert city.country.names.simplified_chinese == .Some("瑞典")
+        assert city.location.accuracy_radius == .Some(76)
+        assert city.location.latitude == .Some(58.4167)
+        assert city.location.time_zone == .Some("Europe/Stockholm")
+        assert city.registered_country.iso_code == .Some("DE")
+        assert city.represented_country == maxminddb.geoip2.country.RepresentedCountry {}
+        assert city.subdivisions.len() == 1
+        assert city.subdivisions[0].iso_code == .Some("E")
+    }
+}
+
+test "city json round trip" {
+    provide { std.sys.Host } {
+        let reader = open_test("GeoIP2-City-Test")?
+        let result = reader.lookup(address("89.160.20.112")?)?
+        let .Some(city) = result.decode<maxminddb.geoip2.City>()? else { fail Error.InvalidInput { message: "no record" } }
+        let json = std.json.encode(city)
+        assert json.contains("\"zh-CN\":\"瑞典\"")
+        assert std.json.decode<maxminddb.geoip2.City>(json)? == city
+    }
+}

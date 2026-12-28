@@ -1,0 +1,64 @@
+namespace maxminddb
+
+/// A step from a map or array to one of its values.
+@derive(Eq, Show)
+pub enum PathElement {
+    /// The value of a map's key.
+    Key(str),
+    /// An array element, counted from the first, which is 0.
+    Index(u64),
+    /// An array element, counted back from the last, which is 0.
+    IndexFromEnd(u64),
+}
+
+/// Moves the cursor to the value that `element` selects. Returns `false` if
+/// the map or array does not have it.
+///
+/// The cursor does not return to the outer value, so its levels stay counted.
+priv fn enter_element(data: [u8], mut c: Cursor, element: PathElement) -> bool fails { Error } {
+    let o = open_value(data, mut c)?
+    let size = o.header.size
+    match element {
+        .Key(key) => {
+            expect(c, o, .Map, "map")?
+            enter_container(mut c, o.header)?
+            for _ in 0..size {
+                if key_is(read_charged_key(data, mut c)?, key) { return true }
+                skip_value(data, mut c)?
+            }
+            false
+        },
+        .Index(n) | .IndexFromEnd(n) => {
+            expect(c, o, .Array, "array")?
+            enter_container(mut c, o.header)?
+            if n >= size { return false }
+            let before = if element is .Index(_) { n } else { size - 1 - n }
+            for _ in 0..before { skip_value(data, mut c)? }
+            true
+        },
+    }
+}
+
+/// Adds the path to an error that can have one.
+priv fn with_path(move e: Error, path: [PathElement]) -> Error {
+    match move e {
+        .Decoding { message, offset, .. } => .Decoding { message, offset, path: .Some(path_name(path)) },
+        .ResourceLimit { message, offset, .. } => .ResourceLimit { message, offset, path: .Some(path_name(path)) },
+        other => move other,
+    }
+}
+
+priv fn path_name(path: [PathElement]) -> str {
+    if path.len() == 0 { return "/" }
+    let out = ""
+    for element in path {
+        match element {
+            .Key(key) => out.push("/$key"),
+            .Index(n) => out.push("/$n"),
+            // The last element is -1. The largest index plus 1 needs 65 bits.
+            .IndexFromEnd(std.u64.MAX) => out.push("/-18446744073709551616"),
+            .IndexFromEnd(n) => out.push("/-${n + 1}"),
+        }
+    }
+    out
+}

@@ -1,0 +1,152 @@
+namespace maxminddb
+
+/// An open MaxMind DB file. It owns the file's bytes.
+pub struct Reader {
+    priv data: Vec<u8>,
+    priv metadata: Metadata,
+    /// The data section is `data[data_start..data_end]`.
+    priv data_start: u64,
+    priv data_end: u64,
+    /// The record where IPv4 lookups start, and its depth in the tree.
+    priv ipv4_start: Descent,
+}
+
+/// A record that a walk through the search tree stopped at, and how many
+/// address bits led there.
+@derive(Copy)
+priv struct Descent { record: u64, depth: u64 }
+
+/// The network that an address is in, and its record if it has one. It borrows
+/// from the reader and has not decoded anything.
+pub struct LookupResult {
+    priv section: [u8],
+    /// File offset of `section`.
+    priv base: u64,
+    priv offset: Option<u64>,
+    priv network: Network,
+}
+
+/// Reads the whole file into memory and checks that it can be searched.
+pub fn Reader.open(path: str) -> Reader needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    Reader.from_bytes(std.sys.Fs.read(path)?)?
+}
+
+/// Opens a database whose content is already in memory.
+pub fn Reader.from_bytes(move data: Vec<u8>) -> Reader fails { Error } {
+    let data_end = find_marker(data)?
+    let metadata = read_metadata(data, data_end)?
+    let data_start = layout(metadata, data_end)?
+    let ipv4_start = if metadata.ip_version == 6 {
+        descend(data, metadata, Descent { record: 0, depth: 0 }, 0, 0, 96)
+    } else {
+        Descent { record: 0, depth: 0 }
+    }
+    Reader { data, metadata, data_start, data_end, ipv4_start }
+}
+
+pub fn Reader.metadata(r: Reader) -> view Metadata from { r } { r.metadata }
+
+/// Finds the network that `ip` is in.
+///
+/// An IPv4 address in an IPv6 database gives an IPv4 network, unless the tree
+/// ends before its IPv4 part. That network is then IPv6 and starts at `::`.
+pub fn Reader.lookup(r: Reader, ip: std.sys.IpAddr) -> LookupResult from { r } fails { Error } {
+    let root = Descent { record: 0, depth: 0 }
+    let node_count = r.metadata.node_count.to_u64()
+    let found = root
+    let network = match ip {
+        .V4(v4) => {
+            let start = r.ipv4_start
+            found = descend(r.data, r.metadata, Descent { record: start.record, depth: 0 }, v4.bits().to_u64() << 32, 0, 32)
+            if start.record < node_count {
+                network_containing(ip, found.depth.to_u8())
+            } else {
+                Network { address: .V6(std.sys.Ipv6Addr.UNSPECIFIED), prefix: start.depth.to_u8() }
+            }
+        },
+        .V6(v6) => {
+            if r.metadata.ip_version == 4 {
+                fail Error.InvalidInput { message: "an IPv4 database cannot look up an IPv6 address" }
+            }
+            let octets = v6.octets()
+            let high = std.bytes.load_u64_be(octets, 0)
+            let low = std.bytes.load_u64_be(octets, 8)
+            found = descend(r.data, r.metadata, root, high, low, 128)
+            network_containing(ip, found.depth.to_u8())
+        },
+    }
+
+    let section = r.data.view_of()[r.data_start..r.data_end]
+    if found.record < node_count { fail unusable("the search tree is deeper than the address") }
+    let offset: Option<u64> = .None
+    if found.record > node_count {
+        let past = found.record - node_count
+        if past < SEPARATOR_SIZE || past - SEPARATOR_SIZE >= section.len() {
+            fail unusable("a search tree record leads outside the data section")
+        }
+        offset = .Some(past - SEPARATOR_SIZE)
+    }
+    LookupResult { section, base: r.data_start, offset, network }
+}
+
+/// Whether the network has a record.
+pub fn LookupResult.has_data(l: LookupResult) -> bool { l.offset.is_some() }
+
+/// The record's offset in the data section. Networks with the same record have
+/// the same offset, so it can be the key of a cache.
+pub fn LookupResult.offset(l: LookupResult) -> Option<u64> { l.offset }
+
+/// The network that the address is in, also when it has no record.
+pub fn LookupResult.network(l: LookupResult) -> Network { l.network }
+
+/// Decodes the record. Gives `.None` if the network has no record.
+pub fn LookupResult.decode<T: Record>(l: LookupResult) -> Option<T> from {} fails { Error } {
+    let .Some(at) = l.offset else { return .None }
+    .Some(decode_at<T>(l.section, at, l.base)?)
+}
+
+/// Decodes one value inside the record, without the values around it. Gives
+/// `.None` if the network has no record or the record does not have the path.
+/// An empty path selects the whole record.
+pub fn LookupResult.decode_path<T: Record>(l: LookupResult, path: [PathElement]) -> Option<T> from {} fails { Error } {
+    let .Some(at) = l.offset else { return .None }
+    let c = cursor_at(at, l.base)
+    for i in 0..path.len() {
+        let found = enter_element(l.section, mut c, path[i]) catch { e => fail with_path(move e, path[0..i + 1]) }
+        if !found { return .None }
+    }
+    let value: T = decode_value(l.section, mut c) catch { e => fail with_path(move e, path) }
+    .Some(move value)
+}
+
+/// Follows up to `bits` address bits, which start at the top of `high` and
+/// continue in `low`. Stops early at a record that is not a node.
+priv fn descend(data: [u8], m: Metadata, from: Descent, high: u64, low: u64, bits: u64) -> Descent {
+    let node_count = m.node_count.to_u64()
+    let record = from.record
+    let word = high
+    for i in 0..bits {
+        if record >= node_count { return Descent { record, depth: from.depth + i } }
+        if i == 64 { word = low }
+        let bit = (word >> (63 - i % 64)) & 1
+        record = read_record(data, m.record_size, record, bit)
+    }
+    Descent { record, depth: from.depth + bits }
+}
+
+/// Reads the left (0) or right (1) record of a node.
+priv fn read_record(data: [u8], record_size: u16, node: u64, bit: u64) -> u64 {
+    if record_size == 24 {
+        let at = node * 6 + bit * 3
+        (data[at].to_u64() << 16) | (data[at + 1].to_u64() << 8) | data[at + 2].to_u64()
+    } else if record_size == 28 {
+        // The middle byte holds the top 4 bits of both records.
+        let at = node * 7
+        let middle = data[at + 3].to_u64()
+        let top = if bit == 0 { middle >> 4 } else { middle & 15 }
+        let low = at + bit * 4
+        (top << 24) | (data[low].to_u64() << 16) | (data[low + 1].to_u64() << 8) | data[low + 2].to_u64()
+    } else {
+        std.bytes.load_u32_be(data, node * 8 + bit * 4).to_u64()
+    }
+}

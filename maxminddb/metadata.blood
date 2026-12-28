@@ -1,0 +1,192 @@
+namespace maxminddb
+
+priv const MARKER: [u8; 14] = b"\xAB\xCD\xEFMaxMind.com"
+
+/// Zero bytes between the search tree and the data section.
+priv const SEPARATOR_SIZE: u64 = 16
+
+/// What a database says about itself.
+@derive(Eq, Show)
+pub struct Metadata {
+    pub binary_format_major_version: u16,
+    pub binary_format_minor_version: u16,
+    /// When the database was built, in seconds since the Unix epoch.
+    pub build_epoch: u64,
+    /// The kind of records that the database holds, such as `GeoIP2-City`.
+    pub database_type: str,
+    /// A description of the database for each language code. Can be empty.
+    pub description: std.BTreeMap<str, str>,
+    /// 4 if the database only has IPv4 networks, otherwise 6.
+    pub ip_version: u16,
+    /// The languages that records can have names in. Can be empty.
+    pub languages: Vec<str>,
+    /// The number of nodes in the search tree.
+    pub node_count: u32,
+    /// The size of a search tree record in bits: 24, 28 or 32.
+    pub record_size: u16,
+}
+
+/// Where the last metadata marker starts. The data section ends there.
+priv fn find_marker(data: [u8]) -> u64 fails { Error } {
+    let .Some(at) = std.bytes.rfind(data, MARKER) else {
+        fail unusable("no metadata marker, so this is not a MaxMind DB file")
+    }
+    at
+}
+
+/// Decodes the metadata after the marker at `marker`.
+priv fn read_metadata(file: [u8], marker: u64) -> Metadata fails { Error } {
+    let base = marker + MARKER.len()
+    let data = file[base..]
+    let c = cursor_at(0, base)
+    let decoded: Result<Metadata, Error> = try decode_metadata(data, mut c)
+    match move decoded {
+        .Ok(m) => move m,
+        .Err(e) => {
+            // A later version can use types that this one does not define, so
+            // report the version instead of the first type that is unknown.
+            let scan = cursor_at(0, base)
+            let version: Result<Option<u64>, Error> = try find_major_version(data, mut scan)
+            if version is .Ok(.Some(v)) { check_version(v)? }
+            fail move e
+        },
+    }
+}
+
+/// Checks the metadata against a file whose marker starts at `marker`. Returns
+/// the start of the data section.
+priv fn layout(m: Metadata, marker: u64) -> u64 fails { Error } {
+    check_version(m.binary_format_major_version.to_u64())?
+    if m.ip_version != 4 && m.ip_version != 6 {
+        fail unusable("unsupported IP version ${m.ip_version}, expected 4 or 6")
+    }
+    if m.node_count == 0 { fail unusable("the search tree has no nodes") }
+    if m.record_size != 24 && m.record_size != 28 && m.record_size != 32 {
+        fail unusable("unsupported record size ${m.record_size}, expected 24, 28 or 32")
+    }
+    let tree_size = m.node_count.to_u64() * (m.record_size.to_u64() / 4)
+    let start = tree_size + SEPARATOR_SIZE
+    if start > marker { fail unusable("the search tree does not fit before the metadata") }
+    start
+}
+
+/// Requires the exact type of each value, unlike `Record`, which widens.
+priv fn decode_metadata(data: [u8], mut c: Cursor) -> Metadata fails { Error } {
+    let major: Option<u64> = .None
+    let minor: Option<u64> = .None
+    let build_epoch: Option<u64> = .None
+    let database_type: Option<str> = .None
+    let description: Option<std.BTreeMap<str, str>> = .None
+    let ip_version: Option<u64> = .None
+    let languages: Option<Vec<str>> = .None
+    let node_count: Option<u64> = .None
+    let record_size: Option<u64> = .None
+
+    let unknown: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    let entries = begin_map(data, mut c)?
+    while next_entry(mut entries, mut c) {
+        let key = read_key(data, mut c)?
+        if key_is(key, "binary_format_major_version") {
+            set_once(mut major, exact_uint(data, mut c, .Uint16, key)?, c, key)?
+        } else if key_is(key, "binary_format_minor_version") {
+            set_once(mut minor, exact_uint(data, mut c, .Uint16, key)?, c, key)?
+        } else if key_is(key, "build_epoch") {
+            set_once(mut build_epoch, exact_uint(data, mut c, .Uint64, key)?, c, key)?
+        } else if key_is(key, "database_type") {
+            set_once(mut database_type, decode_value(data, mut c)?, c, key)?
+        } else if key_is(key, "description") {
+            set_once(mut description, decode_description(data, mut c)?, c, key)?
+        } else if key_is(key, "ip_version") {
+            set_once(mut ip_version, exact_uint(data, mut c, .Uint16, key)?, c, key)?
+        } else if key_is(key, "languages") {
+            set_once(mut languages, decode_value(data, mut c)?, c, key)?
+        } else if key_is(key, "node_count") {
+            set_once(mut node_count, exact_uint(data, mut c, .Uint32, key)?, c, key)?
+        } else if key_is(key, "record_size") {
+            set_once(mut record_size, exact_uint(data, mut c, .Uint16, key)?, c, key)?
+        } else {
+            // An ordered set, because hostile keys can make a hash set slow.
+            if !unknown.insert(std.slice.to_vec(key)) { fail duplicate_key(c, key) }
+            skip_value(data, mut c)?
+        }
+    }
+
+    Metadata {
+        binary_format_major_version: required(c, move major, "binary_format_major_version")?.to_u16(),
+        binary_format_minor_version: required(c, move minor, "binary_format_minor_version")?.to_u16(),
+        build_epoch: required(c, move build_epoch, "build_epoch")?,
+        database_type: required(c, move database_type, "database_type")?,
+        description: description ?? std.BTreeMap.new(),
+        ip_version: required(c, move ip_version, "ip_version")?.to_u16(),
+        languages: languages ?? [],
+        node_count: required(c, move node_count, "node_count")?.to_u32(),
+        record_size: required(c, move record_size, "record_size")?.to_u16(),
+    }
+}
+
+priv fn decode_description(data: [u8], mut c: Cursor) -> std.BTreeMap<str, str> fails { Error } {
+    let out: std.BTreeMap<str, str> = std.BTreeMap.new()
+    let entries = begin_map(data, mut c)?
+    while next_entry(mut entries, mut c) {
+        let language = to_text(c, read_charged_key(data, mut c)?)?
+        if out.contains(language) { fail mismatch(c, "duplicate metadata key `$language`") }
+        let text = decode_value<str>(data, mut c)?
+        out.insert(move language, move text)
+    }
+    out
+}
+
+priv fn exact_uint(data: [u8], mut c: Cursor, kind: Kind, key: [u8]) -> u64 fails { Error } {
+    let o = open_value(data, mut c)?
+    if o.header.kind != kind {
+        let name = std.text.from_utf8_lossy(key)
+        fail mismatch(c, "metadata key `$name`: expected ${kind_name(kind)}, got ${kind_name(o.header.kind)}")
+    }
+    let v = read_uint(data, mut c, o.header)?
+    close_value(mut c, o)
+    v
+}
+
+priv fn set_once<T>(mut slot: Option<T>, move value: T, c: Cursor, key: [u8]) fails { Error } {
+    if slot is .Some(_) { fail duplicate_key(c, key) }
+    slot = .Some(move value)
+}
+
+priv fn duplicate_key(c: Cursor, key: [u8]) -> Error {
+    mismatch(c, "duplicate metadata key `${std.text.from_utf8_lossy(key)}`")
+}
+
+priv fn required<T>(c: Cursor, move slot: Option<T>, name: str) -> T fails { Error } {
+    match move slot {
+        .Some(v) => move v,
+        .None => fail mismatch(c, "missing metadata key `$name`"),
+    }
+}
+
+/// Looks only for the major version. A value of an undefined type is taken to
+/// be as long as its size.
+priv fn find_major_version(data: [u8], mut c: Cursor) -> Option<u64> fails { Error } {
+    let entries = begin_map(data, mut c)?
+    while next_entry(mut entries, mut c) {
+        let key = read_key(data, mut c)?
+        if key_is(key, "binary_format_major_version") { return .Some(exact_uint(data, mut c, .Uint16, key)?) }
+        let start = c.at
+        let token = read_token(data, mut c)?
+        if kind_from(token.number) is .Some(_) {
+            c.at = start
+            skip_value(data, mut c)?
+        } else {
+            let _ = take(data, mut c, token.size)?
+        }
+    }
+    .None
+}
+
+priv fn check_version(major: u64) fails { Error } {
+    if major != 2 { fail unusable("unsupported format version $major, expected 2") }
+}
+
+/// An error about the whole file, which has no offset.
+priv fn unusable(message: str) -> Error {
+    Error.InvalidDatabase { message: message.clone(), offset: .None }
+}
