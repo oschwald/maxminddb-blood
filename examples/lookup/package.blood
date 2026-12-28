@@ -1,0 +1,5 @@
+Package {
+    name: "lookup"
+    entry: "lookup.main"
+    deps: [Dep { name: "maxminddb", caps: [.Fs] }]
+}

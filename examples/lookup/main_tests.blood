@@ -1,0 +1,9 @@
+namespace lookup
+
+test "describes the network and country" {
+    provide { std.sys.Host } {
+        let reader = maxminddb.Reader.open("test-data/test-data/GeoIP2-City-Test.mmdb")?
+        assert describe(reader, "89.160.20.128")? == "89.160.20.128/25 SE"
+        assert describe(reader, "2c0f:ff00::1")? == "2c00::/6 no country"
+    }
+}
