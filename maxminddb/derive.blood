@@ -5,6 +5,8 @@ namespace maxminddb
 /// Each field gets an `Option` local. A loop reads the entries and fills the
 /// locals. The struct literal then omits the fields that have a default, so
 /// that Blood supplies it, and stored values replace those defaults.
+///
+/// Support for `@derive(maxminddb.Record)`. Do not call this function.
 pub fn derive_record(s: std.meta.Schema) -> std.meta.DerivePlan {
     try { build_record(s)? } catch {
         std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason },

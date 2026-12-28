@@ -46,8 +46,9 @@ blood run lookup.main -- GeoLite2-City.mmdb 89.160.20.128
 
 ### One value
 
-`decode_path` reads one value and skips the others. It returns `.None` if the
-path does not exist.
+`decode_path` reads one value and skips the others. It returns `.None` if a map
+does not have the key or an array does not have the index. A path that uses a
+key on an array, or an index on a map, is an error.
 
 ```blood
 let code = result.decode_path<str>([.Key("country"), .Key("iso_code")])?
@@ -56,8 +57,9 @@ let last = result.decode_path<str>([.Key("subdivisions"), .IndexFromEnd(0), .Key
 
 ### GeoIP2 and GeoLite2 records
 
-`maxminddb.geoip2` has a type for each GeoIP2 and GeoLite2 database, for example
-`Country`, `City`, `Enterprise`, `Isp` and `Asn`.
+`maxminddb.geoip2` has these types: `Country`, `City`, `Enterprise`, `Isp`,
+`ConnectionType`, `AnonymousIp`, `DensityIncome`, `Domain` and `Asn`. For other
+databases, derive `Record` for your own struct.
 
 ```blood
 if result.decode<maxminddb.geoip2.City>()? is .Some(city) {
@@ -68,15 +70,19 @@ if result.decode<maxminddb.geoip2.City>()? is .Some(city) {
 
 ### Record fields
 
-- A missing `Option` field is `.None`.
 - A missing field with a default uses the default.
+- A missing `Option` field without a default is `.None`.
 - Any other missing field is an error.
 - Keys without a field are skipped.
 - `@maxminddb.Record(rename: "pt-BR")` on a field sets its key in the database.
 
-A field can be a `bool`, a number, a `str`, a `maxminddb.Blob`, a `Vec`, a
-`std.BTreeMap<str, T>`, or another record. `Blob` holds a bytes value. `uint.U128` holds
-the largest unsigned integers.
+A field can have one of these types:
+
+- `bool`, `str`, `f32`, `f64` or `i32`
+- `u8`, `u16`, `u32`, `u64` or `uint.U128`
+- `maxminddb.Blob`, for a bytes value
+- `Vec<T>` or `std.BTreeMap<str, T>`
+- another record
 
 ### Limits
 
@@ -87,6 +93,10 @@ call to `decode` or `decode_path` can read up to:
 - 2 MiB of strings and bytes
 - 512 levels of nesting, or 128 levels in a value that it skips
 
+The first two limits start at the first map or array. A string or bytes value
+that is not in one can be larger than 2 MiB. Values that the reader skips, and
+the first 32 bytes of each key in a struct, do not count toward the 2 MiB.
+
 ### Differences from maxminddb-rust
 
 - Records own their strings. They do not borrow from the database.
@@ -95,6 +105,8 @@ call to `decode` or `decode_path` can read up to:
 - Iterating over networks and verifying a database are not available yet.
 - Enums cannot derive `Record`.
 - Any `build_epoch` is accepted.
+- A database without a `description` opens.
+- A database that repeats an unknown metadata key does not open.
 - Subdivisions have no limit of 32 entries. The limits above still apply.
 
 ## Development
