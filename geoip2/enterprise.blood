@@ -1,0 +1,127 @@
+/// Parts of `Enterprise` records, most with confidence scores.
+/// `maxminddb.geoip2.country` has the others.
+namespace maxminddb.geoip2.enterprise
+
+/// City data with confidence score.
+@derive(maxminddb.Record, std.Json, Eq, Show)
+pub struct City {
+    /// Confidence score (0-100) indicating MaxMind's certainty that the
+    /// city is correct.
+    pub confidence: Option<u8> = .None,
+    /// GeoNames ID for the city.
+    pub geoname_id: Option<u32> = .None,
+    /// Localized city names.
+    pub names: maxminddb.geoip2.Names = maxminddb.geoip2.Names {},
+}
+
+/// Country data with confidence score.
+@derive(maxminddb.Record, std.Json, Eq, Show)
+pub struct Country {
+    /// Confidence score (0-100) indicating MaxMind's certainty that the
+    /// country is correct.
+    pub confidence: Option<u8> = .None,
+    /// GeoNames ID for the country.
+    pub geoname_id: Option<u32> = .None,
+    /// True if the country is a member state of the European Union.
+    pub is_in_european_union: Option<bool> = .None,
+    /// Two-character ISO 3166-1 alpha-2 country code.
+    /// See <https://en.wikipedia.org/wiki/ISO_3166-1_alpha-2>.
+    pub iso_code: Option<str> = .None,
+    /// Localized country names.
+    pub names: maxminddb.geoip2.Names = maxminddb.geoip2.Names {},
+}
+
+/// Location data for an IP address.
+@derive(maxminddb.Record, std.Json, Eq, Show)
+pub struct Location {
+    /// Accuracy radius in kilometers around the reported coordinates.
+    /// MaxMind has 67% confidence that the device is within this radius.
+    pub accuracy_radius: Option<u16> = .None,
+    /// Approximate latitude of the location. This value is not precise and
+    /// should not be used to identify a particular address or household.
+    pub latitude: Option<f64> = .None,
+    /// Approximate longitude of the location. This value is not precise and
+    /// should not be used to identify a particular address or household.
+    pub longitude: Option<f64> = .None,
+    /// Metro code for the location, used for targeting advertisements.
+    ///
+    /// **Deprecated:** Metro codes are no longer maintained and should not be used.
+    pub metro_code: Option<u16> = .None,
+    /// Time zone associated with the location, as specified by the
+    /// IANA Time Zone Database (for example, "America/New_York").
+    pub time_zone: Option<str> = .None,
+}
+
+/// Postal data with confidence score.
+@derive(maxminddb.Record, std.Json, Eq, Show)
+pub struct Postal {
+    /// Postal code for the location. Not available for all countries.
+    /// In some countries, this will only contain part of the postal code.
+    pub code: Option<str> = .None,
+    /// Confidence score (0-100) indicating MaxMind's certainty that the
+    /// postal code is correct.
+    pub confidence: Option<u8> = .None,
+}
+
+/// Subdivision data with confidence score.
+@derive(maxminddb.Record, std.Json, Eq, Show)
+pub struct Subdivision {
+    /// Confidence score (0-100) indicating MaxMind's certainty that the
+    /// subdivision is correct.
+    pub confidence: Option<u8> = .None,
+    /// GeoNames ID for the subdivision.
+    pub geoname_id: Option<u32> = .None,
+    /// ISO 3166-2 subdivision code (up to 3 characters).
+    /// See <https://en.wikipedia.org/wiki/ISO_3166-2>.
+    pub iso_code: Option<str> = .None,
+    /// Localized subdivision names.
+    pub names: maxminddb.geoip2.Names = maxminddb.geoip2.Names {},
+}
+
+/// Extended traits data for Enterprise records.
+///
+/// Contains ISP, organization, connection type, and anonymity information.
+@derive(maxminddb.Record, std.Json, Eq, Show)
+pub struct Traits {
+    /// The autonomous system number (ASN) for the IP address.
+    pub autonomous_system_number: Option<u32> = .None,
+    /// The organization associated with the registered ASN.
+    pub autonomous_system_organization: Option<str> = .None,
+    /// The connection type. Possible values include "Dialup", "Cable/DSL",
+    /// "Corporate", "Cellular", and "Satellite".
+    pub connection_type: Option<str> = .None,
+    /// The second-level domain associated with the IP address
+    /// (for example, "example.com").
+    pub domain: Option<str> = .None,
+    /// True if the IP belongs to any sort of anonymous network.
+    pub is_anonymous: Option<bool> = .None,
+    /// True if the IP is registered to an anonymous VPN provider.
+    pub is_anonymous_vpn: Option<bool> = .None,
+    /// True if the IP belongs to an anycast network.
+    /// See <https://en.wikipedia.org/wiki/Anycast>.
+    pub is_anycast: Option<bool> = .None,
+    /// True if the IP belongs to a hosting or VPN provider.
+    pub is_hosting_provider: Option<bool> = .None,
+    /// The name of the ISP associated with the IP address.
+    pub isp: Option<str> = .None,
+    /// True if the IP belongs to a public proxy.
+    pub is_public_proxy: Option<bool> = .None,
+    /// True if the IP is on a suspected anonymizing network and belongs to
+    /// a residential ISP.
+    pub is_residential_proxy: Option<bool> = .None,
+    /// True if the IP is a Tor exit node.
+    pub is_tor_exit_node: Option<bool> = .None,
+    /// The mobile country code (MCC) associated with the IP.
+    /// See <https://en.wikipedia.org/wiki/Mobile_country_code>.
+    pub mobile_country_code: Option<str> = .None,
+    /// The mobile network code (MNC) associated with the IP.
+    /// See <https://en.wikipedia.org/wiki/Mobile_network_code>.
+    pub mobile_network_code: Option<str> = .None,
+    /// The name of the organization associated with the IP address.
+    pub organization: Option<str> = .None,
+    /// The user type associated with the IP address. Possible values include
+    /// "business", "cafe", "cellular", "college", "government", "hosting",
+    /// "library", "military", "residential", "router", "school",
+    /// "search_engine_spider", and "traveler".
+    pub user_type: Option<str> = .None,
+}

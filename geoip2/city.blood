@@ -1,0 +1,52 @@
+/// Parts of `City` records. `maxminddb.geoip2.country` has the others.
+namespace maxminddb.geoip2.city
+
+/// City data for an IP address.
+@derive(maxminddb.Record, std.Json, Eq, Show)
+pub struct City {
+    /// GeoNames ID for the city.
+    pub geoname_id: Option<u32> = .None,
+    /// Localized city names.
+    pub names: maxminddb.geoip2.Names = maxminddb.geoip2.Names {},
+}
+
+/// Location data for an IP address.
+@derive(maxminddb.Record, std.Json, Eq, Show)
+pub struct Location {
+    /// Accuracy radius in kilometers around the reported coordinates.
+    /// MaxMind has 67% confidence that the device is within this radius.
+    pub accuracy_radius: Option<u16> = .None,
+    /// Approximate latitude of the location. This value is not precise and
+    /// should not be used to identify a particular address or household.
+    pub latitude: Option<f64> = .None,
+    /// Approximate longitude of the location. This value is not precise and
+    /// should not be used to identify a particular address or household.
+    pub longitude: Option<f64> = .None,
+    /// Metro code for the location, used for targeting advertisements.
+    ///
+    /// **Deprecated:** Metro codes are no longer maintained and should not be used.
+    pub metro_code: Option<u16> = .None,
+    /// Time zone associated with the location, as specified by the
+    /// IANA Time Zone Database (for example, "America/New_York").
+    pub time_zone: Option<str> = .None,
+}
+
+/// Postal data for an IP address.
+@derive(maxminddb.Record, std.Json, Eq, Show)
+pub struct Postal {
+    /// Postal code for the location. Not available for all countries.
+    /// In some countries, this will only contain part of the postal code.
+    pub code: Option<str> = .None,
+}
+
+/// Subdivision (state, province, etc.) data for an IP address.
+@derive(maxminddb.Record, std.Json, Eq, Show)
+pub struct Subdivision {
+    /// GeoNames ID for the subdivision.
+    pub geoname_id: Option<u32> = .None,
+    /// ISO 3166-2 subdivision code (up to 3 characters).
+    /// See <https://en.wikipedia.org/wiki/ISO_3166-2>.
+    pub iso_code: Option<str> = .None,
+    /// Localized subdivision names.
+    pub names: maxminddb.geoip2.Names = maxminddb.geoip2.Names {},
+}

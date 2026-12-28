@@ -1,0 +1,16 @@
+[
+{"ip":"1.2.0.0","network":"1.2.0.0/16","record":{"is_anonymous":true,"is_anonymous_vpn":true}},
+{"ip":"1.124.213.1","network":"1.124.213.1/32","record":{"is_anonymous":true,"is_anonymous_vpn":true,"is_tor_exit_node":true}},
+{"ip":"6.1.0.0","network":"6.1.0.0/31","record":{"is_anonymous":true,"is_anonymous_vpn":true}},
+{"ip":"6.1.0.2","network":"6.1.0.2/32","record":{"is_anonymous":true,"is_hosting_provider":true}},
+{"ip":"6.1.0.3","network":"6.1.0.3/32","record":{"is_anonymous":true,"is_public_proxy":true}},
+{"ip":"6.1.0.4","network":"6.1.0.4/32","record":{"is_anonymous":true,"is_residential_proxy":true}},
+{"ip":"65.0.0.0","network":"65.0.0.0/13","record":{"is_anonymous":true,"is_tor_exit_node":true}},
+{"ip":"71.160.223.0","network":"71.160.223.0/24","record":{"is_anonymous":true,"is_hosting_provider":true}},
+{"ip":"81.2.69.0","network":"81.2.69.0/24","record":{"is_anonymous":true,"is_anonymous_vpn":true,"is_hosting_provider":true,"is_public_proxy":true,"is_residential_proxy":true,"is_tor_exit_node":true}},
+{"ip":"127.0.0.1","network":"127.0.0.0/8","record":null},
+{"ip":"186.30.236.0","network":"186.30.236.0/24","record":{"is_anonymous":true,"is_public_proxy":true}},
+{"ip":"2001:480:3a::","network":"2001:480:3a::/64","record":{"is_anonymous":true,"is_public_proxy":true}},
+{"ip":"2c0f:ff00::1","network":"2800::/5","record":{}},
+{"ip":"abcd:1000::","network":"abcd:1000::/112","record":{"is_anonymous":true,"is_public_proxy":true}}
+]

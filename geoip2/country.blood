@@ -1,0 +1,52 @@
+/// Parts of `Country`, `City` and `Enterprise` records.
+namespace maxminddb.geoip2.country
+
+/// Continent data for an IP address.
+@derive(maxminddb.Record, std.Json, Eq, Show)
+pub struct Continent {
+    /// Two-character continent code (for example, "NA" for North America, "EU" for Europe).
+    pub code: Option<str> = .None,
+    /// GeoNames ID for the continent.
+    pub geoname_id: Option<u32> = .None,
+    /// Localized continent names.
+    pub names: maxminddb.geoip2.Names = maxminddb.geoip2.Names {},
+}
+
+/// Country data for an IP address.
+@derive(maxminddb.Record, std.Json, Eq, Show)
+pub struct Country {
+    /// GeoNames ID for the country.
+    pub geoname_id: Option<u32> = .None,
+    /// True if the country is a member state of the European Union.
+    pub is_in_european_union: Option<bool> = .None,
+    /// Two-character ISO 3166-1 alpha-2 country code.
+    /// See <https://en.wikipedia.org/wiki/ISO_3166-1_alpha-2>.
+    pub iso_code: Option<str> = .None,
+    /// Localized country names.
+    pub names: maxminddb.geoip2.Names = maxminddb.geoip2.Names {},
+}
+
+/// The country represented by an entity such as an embassy or military base.
+@derive(maxminddb.Record, std.Json, Eq, Show)
+pub struct RepresentedCountry {
+    /// GeoNames ID for the represented country.
+    pub geoname_id: Option<u32> = .None,
+    /// True if the represented country is a member state of the European Union.
+    pub is_in_european_union: Option<bool> = .None,
+    /// Two-character ISO 3166-1 alpha-2 country code.
+    /// See <https://en.wikipedia.org/wiki/ISO_3166-1_alpha-2>.
+    pub iso_code: Option<str> = .None,
+    /// Localized country names.
+    pub names: maxminddb.geoip2.Names = maxminddb.geoip2.Names {},
+    /// Type of entity representing the country (for example, "military").
+    @maxminddb.Record(rename: "type") @std.Json(rename: "type")
+    pub representation_type: Option<str> = .None,
+}
+
+/// Traits data for Country/City records.
+@derive(maxminddb.Record, std.Json, Copy, Eq, Show)
+pub struct Traits {
+    /// True if the IP belongs to an anycast network.
+    /// See <https://en.wikipedia.org/wiki/Anycast>.
+    pub is_anycast: Option<bool> = .None,
+}

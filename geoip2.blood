@@ -1,0 +1,195 @@
+/// Record types for GeoIP2 and GeoLite2 databases.
+///
+/// Pass one to `LookupResult.decode`. A missing nested record uses its
+/// defaults, so `city.country.iso_code` works without unwrapping. Every field
+/// that the record does not have is `.None` or empty.
+namespace maxminddb.geoip2
+
+/// Names in each available language.
+///
+/// A field is `.None` if the record has no name in that language. Use `??` to
+/// choose a fallback.
+@derive(maxminddb.Record, std.Json, Eq, Show)
+pub struct Names {
+    /// German name (de)
+    @maxminddb.Record(rename: "de") @std.Json(rename: "de")
+    pub german: Option<str> = .None,
+    /// English name (en)
+    @maxminddb.Record(rename: "en") @std.Json(rename: "en")
+    pub english: Option<str> = .None,
+    /// Spanish name (es)
+    @maxminddb.Record(rename: "es") @std.Json(rename: "es")
+    pub spanish: Option<str> = .None,
+    /// French name (fr)
+    @maxminddb.Record(rename: "fr") @std.Json(rename: "fr")
+    pub french: Option<str> = .None,
+    /// Japanese name (ja)
+    @maxminddb.Record(rename: "ja") @std.Json(rename: "ja")
+    pub japanese: Option<str> = .None,
+    /// Brazilian Portuguese name (pt-BR)
+    @maxminddb.Record(rename: "pt-BR") @std.Json(rename: "pt-BR")
+    pub brazilian_portuguese: Option<str> = .None,
+    /// Russian name (ru)
+    @maxminddb.Record(rename: "ru") @std.Json(rename: "ru")
+    pub russian: Option<str> = .None,
+    /// Simplified Chinese name (zh-CN)
+    @maxminddb.Record(rename: "zh-CN") @std.Json(rename: "zh-CN")
+    pub simplified_chinese: Option<str> = .None,
+}
+
+/// A GeoIP2 or GeoLite2 Country record.
+///
+/// You can also use this type to read the country-level fields of a `City`
+/// record.
+@derive(maxminddb.Record, std.Json, Eq, Show)
+pub struct Country {
+    /// Continent data for the IP address.
+    pub continent: maxminddb.geoip2.country.Continent = maxminddb.geoip2.country.Continent {},
+    /// Country where MaxMind believes the IP is located.
+    pub country: maxminddb.geoip2.country.Country = maxminddb.geoip2.country.Country {},
+    /// Country where the ISP has registered the IP block.
+    /// May differ from `country` (for example, for mobile networks or VPNs).
+    pub registered_country: maxminddb.geoip2.country.Country = maxminddb.geoip2.country.Country {},
+    /// Country represented by users of this IP (for example, military base or embassy).
+    pub represented_country: maxminddb.geoip2.country.RepresentedCountry = maxminddb.geoip2.country.RepresentedCountry {},
+    /// Network traits for the IP address.
+    pub traits: maxminddb.geoip2.country.Traits = maxminddb.geoip2.country.Traits {},
+}
+
+/// A GeoIP2 or GeoLite2 City record, including country, subdivisions,
+/// postal code, and approximate coordinates.
+@derive(maxminddb.Record, std.Json, Eq, Show)
+pub struct City {
+    /// City data for the IP address.
+    pub city: maxminddb.geoip2.city.City = maxminddb.geoip2.city.City {},
+    /// Continent data for the IP address.
+    pub continent: maxminddb.geoip2.country.Continent = maxminddb.geoip2.country.Continent {},
+    /// Country where MaxMind believes the IP is located.
+    pub country: maxminddb.geoip2.country.Country = maxminddb.geoip2.country.Country {},
+    /// Location data including coordinates and time zone.
+    pub location: maxminddb.geoip2.city.Location = maxminddb.geoip2.city.Location {},
+    /// Postal code data for the IP address.
+    pub postal: maxminddb.geoip2.city.Postal = maxminddb.geoip2.city.Postal {},
+    /// Country where the ISP has registered the IP block.
+    pub registered_country: maxminddb.geoip2.country.Country = maxminddb.geoip2.country.Country {},
+    /// Country represented by users of this IP (for example, military base or embassy).
+    pub represented_country: maxminddb.geoip2.country.RepresentedCountry = maxminddb.geoip2.country.RepresentedCountry {},
+    /// Subdivisions (states, provinces, etc.) ordered from largest to smallest.
+    /// For example, Oxford, UK would have England first, then Oxfordshire.
+    pub subdivisions: Vec<maxminddb.geoip2.city.Subdivision> = [],
+    /// Network traits for the IP address.
+    pub traits: maxminddb.geoip2.country.Traits = maxminddb.geoip2.country.Traits {},
+}
+
+/// A GeoIP2 Enterprise record.
+///
+/// Includes confidence scores for the city, country, postal code, and
+/// subdivisions, as well as network information in `traits`.
+@derive(maxminddb.Record, std.Json, Eq, Show)
+pub struct Enterprise {
+    /// City data with confidence score.
+    pub city: maxminddb.geoip2.enterprise.City = maxminddb.geoip2.enterprise.City {},
+    /// Continent data for the IP address.
+    pub continent: maxminddb.geoip2.country.Continent = maxminddb.geoip2.country.Continent {},
+    /// Country data with confidence score.
+    pub country: maxminddb.geoip2.enterprise.Country = maxminddb.geoip2.enterprise.Country {},
+    /// Location data including coordinates and time zone.
+    pub location: maxminddb.geoip2.enterprise.Location = maxminddb.geoip2.enterprise.Location {},
+    /// Postal code data with confidence score.
+    pub postal: maxminddb.geoip2.enterprise.Postal = maxminddb.geoip2.enterprise.Postal {},
+    /// Country where the ISP has registered the IP block.
+    pub registered_country: maxminddb.geoip2.enterprise.Country = maxminddb.geoip2.enterprise.Country {},
+    /// Country represented by users of this IP (for example, military base or embassy).
+    pub represented_country: maxminddb.geoip2.country.RepresentedCountry = maxminddb.geoip2.country.RepresentedCountry {},
+    /// Subdivisions with confidence scores, ordered from largest to smallest.
+    pub subdivisions: Vec<maxminddb.geoip2.enterprise.Subdivision> = [],
+    /// Extended traits including ISP, organization, and connection information.
+    pub traits: maxminddb.geoip2.enterprise.Traits = maxminddb.geoip2.enterprise.Traits {},
+}
+
+/// GeoIP2 ISP database record.
+///
+/// Contains Internet Service Provider and organization information for an IP.
+@derive(maxminddb.Record, std.Json, Eq, Show)
+pub struct Isp {
+    /// The autonomous system number (ASN) for the IP address.
+    pub autonomous_system_number: Option<u32> = .None,
+    /// The organization associated with the registered ASN.
+    pub autonomous_system_organization: Option<str> = .None,
+    /// The name of the ISP associated with the IP address.
+    pub isp: Option<str> = .None,
+    /// The mobile country code (MCC) associated with the IP.
+    /// See <https://en.wikipedia.org/wiki/Mobile_country_code>.
+    pub mobile_country_code: Option<str> = .None,
+    /// The mobile network code (MNC) associated with the IP.
+    /// See <https://en.wikipedia.org/wiki/Mobile_network_code>.
+    pub mobile_network_code: Option<str> = .None,
+    /// The name of the organization associated with the IP address.
+    pub organization: Option<str> = .None,
+}
+
+/// GeoIP2 Connection-Type database record.
+///
+/// Contains the connection type for an IP address.
+@derive(maxminddb.Record, std.Json, Eq, Show)
+pub struct ConnectionType {
+    /// The connection type. Possible values include "Dialup", "Cable/DSL",
+    /// "Corporate", "Cellular", and "Satellite". Additional values may be
+    /// added in the future.
+    pub connection_type: Option<str> = .None,
+}
+
+/// GeoIP2 Anonymous IP database record.
+///
+/// Contains information about whether an IP address is associated with
+/// anonymous or proxy services.
+@derive(maxminddb.Record, std.Json, Copy, Eq, Show)
+pub struct AnonymousIp {
+    /// True if the IP belongs to any sort of anonymous network.
+    pub is_anonymous: Option<bool> = .None,
+    /// True if the IP is registered to an anonymous VPN provider.
+    /// If a VPN provider registers a subnet under an unrelated name,
+    /// only `is_hosting_provider` may be set.
+    pub is_anonymous_vpn: Option<bool> = .None,
+    /// True if the IP belongs to a hosting or VPN provider.
+    pub is_hosting_provider: Option<bool> = .None,
+    /// True if the IP belongs to a public proxy.
+    pub is_public_proxy: Option<bool> = .None,
+    /// True if the IP is on a suspected anonymizing network and belongs to
+    /// a residential ISP.
+    pub is_residential_proxy: Option<bool> = .None,
+    /// True if the IP is a Tor exit node.
+    pub is_tor_exit_node: Option<bool> = .None,
+}
+
+/// GeoIP2 DensityIncome database record.
+///
+/// Contains population density and income data for an IP address location.
+@derive(maxminddb.Record, std.Json, Copy, Eq, Show)
+pub struct DensityIncome {
+    /// The average income in US dollars associated with the IP address.
+    pub average_income: Option<u32> = .None,
+    /// The estimated number of people per square kilometer.
+    pub population_density: Option<u32> = .None,
+}
+
+/// GeoIP2 Domain database record.
+///
+/// Contains the second-level domain associated with an IP address.
+@derive(maxminddb.Record, std.Json, Eq, Show)
+pub struct Domain {
+    /// The second-level domain associated with the IP address
+    /// (for example, "example.com").
+    pub domain: Option<str> = .None,
+}
+
+/// GeoLite2 ASN database record.
+///
+/// Contains Autonomous System Number (ASN) data for an IP address.
+@derive(maxminddb.Record, std.Json, Eq, Show)
+pub struct Asn {
+    /// The autonomous system number for the IP address.
+    pub autonomous_system_number: Option<u32> = .None,
+    /// The organization associated with the registered ASN.
+    pub autonomous_system_organization: Option<str> = .None,
+}
