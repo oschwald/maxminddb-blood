@@ -1,0 +1,36 @@
+exclude = [
+  ".mise/**/*",
+  "test-data/**/*",
+]
+
+[commands.blood-check]
+type = "lint"
+include = "**/*.blood"
+invoke = "once"
+path-args = "none"
+cmd = ["blood", "check"]
+ok-exit-codes = [0]
+lint-failure-exit-codes = [1]
+expect-stderr = true
+
+[commands.blood-lint]
+type = "lint"
+include = "**/*.blood"
+invoke = "once"
+path-args = "none"
+cmd = ["blood", "lint"]
+ok-exit-codes = [0]
+lint-failure-exit-codes = [1]
+expect-stderr = true
+
+[commands.prettier]
+type = "both"
+include = ["**/*.md", "**/*.yml", "**/*.yaml"]
+invoke = "once"
+path-args = "file"
+cmd = ["prettier"]
+lint-flags = "--check"
+tidy-flags = "--write"
+ok-exit-codes = [0]
+lint-failure-exit-codes = [1]
+expect-stderr = true

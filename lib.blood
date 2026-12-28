@@ -1,0 +1,2 @@
+/// Reader for the MaxMind DB file format used by GeoIP2 and GeoLite2 databases.
+namespace maxminddb

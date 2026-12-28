@@ -1,0 +1,8 @@
+namespace maxminddb
+
+test "the test-data submodule is checked out" {
+    provide { std.sys.Host } {
+        let data = std.sys.Fs.read("test-data/test-data/GeoIP2-City-Test.mmdb")?
+        assert data.len() > 0
+    }
+}
