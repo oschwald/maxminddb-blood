@@ -140,9 +140,11 @@ impl Record for str {
         let back: u64 = 0
         let h = open_value(data, mut c, mut back)?
         expect(c, h, .Text, "str")?
-        let text = to_text(c, read_payload(data, mut c, h)?)?
+        let bytes = read_payload(data, mut c, h)?
+        let end = c.at
         close_value(mut c, back)
-        text
+        // Converting last avoids a copy of the text.
+        std.bytes.to_str(bytes) catch { std.Malformed { .. } => fail invalid_text(c, end) }
     }
 }
 
@@ -265,5 +267,10 @@ priv fn wrong_type(c: Cursor, h: Header, name: str) -> Error {
 }
 
 priv fn to_text(c: Cursor, bytes: [u8]) -> str fails { Error } {
-    std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => fail invalid(c, "invalid UTF-8 in string") }
+    std.bytes.to_str(bytes) catch { std.Malformed { .. } => fail invalid_text(c, c.at) }
+}
+
+@cold
+priv fn invalid_text(c: Cursor, end: u64) -> Error {
+    invalid(cursor_at(end, c.base), "invalid UTF-8 in string")
 }
