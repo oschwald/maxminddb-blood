@@ -45,7 +45,7 @@ priv struct Header { kind: Kind, size: u64 }
 
 /// A type number that has not been checked, and its size.
 @derive(Copy)
-priv struct Token { number: u8, size: u64 }
+priv struct Token { number: u16, size: u64 }
 
 /// A value whose pointer, if it had one, has been followed.
 @derive(Copy)
@@ -107,12 +107,11 @@ priv fn read_header(data: [u8], mut c: Cursor) -> Header fails { Error } {
 /// Reads a type number and size. The size of a pointer is its low 5 bits.
 priv fn read_token(data: [u8], mut c: Cursor) -> Token fails { Error } {
     let control = read_byte(data, mut c)?
-    let number = control >> 5
+    let number = (control >> 5).to_u16()
     if number == 0 {
         let extended = read_byte(data, mut c)?
         if extended == 0 { fail invalid(c, "invalid extended type byte 0") }
-        if extended > 248 { fail invalid(c, "unknown data type: ${extended.to_u64() + 7}") }
-        number = extended + 7
+        number = extended.to_u16() + 7
     }
     let size = (control & 31).to_u64()
     if number != 1 {
@@ -215,6 +214,8 @@ priv fn enter_level(mut c: Cursor) fails { Error } {
 priv fn leave_container(mut c: Cursor) { c.depth -= 1 }
 
 /// Moves past one value. A pointer is not followed.
+///
+/// Support for derived code. Do not call this function.
 pub fn skip_value(data: [u8], mut c: Cursor) fails { Error } { skip_nested(data, mut c, 0)? }
 
 priv fn skip_nested(data: [u8], mut c: Cursor, level: u32) fails { Error } {
@@ -260,7 +261,7 @@ priv fn take(data: [u8], mut c: Cursor, size: u64) -> [u8] from { data } fails {
     data[from..from + size]
 }
 
-priv fn kind_from(n: u8) -> Option<Kind> {
+priv fn kind_from(n: u16) -> Option<Kind> {
     match n {
         1 => .Some(.Pointer),
         2 => .Some(.Text),

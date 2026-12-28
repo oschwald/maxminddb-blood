@@ -109,6 +109,17 @@ test "unsupported version is reported before other errors" {
     provide { std.sys.Host } {
         let error = open_error(std.sys.Fs.read("${BAD_DATA}major-version-3.mmdb")?)
         assert error == "InvalidDatabase: unsupported format version 3, expected 2"
+
+        // The value of its key `new` has type 16. Try types on both sides of 255.
+        let extended: Vec<u8> = [0xF8, 0xF9, 0xFF]
+        for byte in extended {
+            let data = std.sys.Fs.read("${BAD_DATA}major-version-3.mmdb")?
+            let key: Vec<u8> = std.bytes.of_str("Cnew")
+            let at = std.bytes.find(data, 0, data.len(), key) + key.len() + 1
+            assert data[at] == 9
+            data[at] = byte
+            assert open_error(move data) == error
+        }
     }
 }
 
@@ -158,6 +169,45 @@ test "absent metadata key fails" {
         data[at] = 'x'
         assert open_error(move data) == "Decoding: missing metadata key `node_count`"
     }
+}
+
+test "description and languages are optional" {
+    provide { std.sys.Host } {
+        let data = std.sys.Fs.read("${TEST_DATA}MaxMind-DB-test-ipv4-24.mmdb")?
+        for name in ["description", "languages"] {
+            let key: Vec<u8> = std.bytes.of_str(name)
+            data[std.bytes.find(data, 0, data.len(), key)] = 'x'
+        }
+        let reader = Reader.from_bytes(move data)?
+        assert reader.metadata().description.is_empty()
+        assert reader.metadata().languages.is_empty()
+    }
+}
+
+test "unknown metadata keys must be unique" {
+    provide { std.sys.Host } {
+        let one: Vec<u8> = [0x41, 'x', 0xA1, 1]
+        assert Reader.from_bytes(with_metadata(1, one)?)?.metadata().ip_version == 4
+
+        let two: Vec<u8> = [0x41, 'x', 0xA1, 1, 0x41, 'x', 0xA1, 2]
+        assert open_error(with_metadata(2, two)?) == "Decoding: duplicate metadata key `x`"
+
+        // The second key is a pointer to the first.
+        let at = with_metadata(0, [])?
+        let offset = at.len() - find_marker(at)? - MARKER.len()
+        let pointed: Vec<u8> = [0x41, 'x', 0xA1, 1, 0x20 | (offset >> 8).to_u8(), (offset & 255).to_u8(), 0xA1, 2]
+        assert open_error(with_metadata(2, pointed)?) == "Decoding: duplicate metadata key `x`"
+    }
+}
+
+/// A valid database with `count` more metadata entries, which `entries` holds.
+priv fn with_metadata(count: u8, entries: [u8]) -> Vec<u8>
+    needs { std.sys.Fs }
+    fails { Error, std.sys.IoError } {
+    let data = std.sys.Fs.read("${TEST_DATA}MaxMind-DB-test-ipv4-24.mmdb")?
+    data[find_marker(data)? + MARKER.len()] += count
+    for b in entries { data.push(b) }
+    data
 }
 
 test "reader checks the tree layout" {

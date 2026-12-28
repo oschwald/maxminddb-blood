@@ -14,7 +14,7 @@ pub struct Metadata {
     pub build_epoch: u64,
     /// The kind of records that the database holds, such as `GeoIP2-City`.
     pub database_type: str,
-    /// A description of the database for each language code.
+    /// A description of the database for each language code. Can be empty.
     pub description: std.BTreeMap<str, str>,
     /// 4 if the database only has IPv4 networks, otherwise 6.
     pub ip_version: u16,
@@ -82,6 +82,7 @@ priv fn decode_metadata(data: [u8], mut c: Cursor) -> Metadata fails { Error } {
     let node_count: Option<u64> = .None
     let record_size: Option<u64> = .None
 
+    let unknown: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
     let entries = begin_map(data, mut c)?
     while next_entry(mut entries, mut c) {
         let key = read_key(data, mut c)?
@@ -104,6 +105,8 @@ priv fn decode_metadata(data: [u8], mut c: Cursor) -> Metadata fails { Error } {
         } else if key_is(key, "record_size") {
             set_once(mut record_size, exact_uint(data, mut c, .Uint16, key)?, c, key)?
         } else {
+            // An ordered set, because hostile keys can make a hash set slow.
+            if !unknown.insert(std.slice.to_vec(key)) { fail duplicate_key(c, key) }
             skip_value(data, mut c)?
         }
     }
@@ -113,7 +116,7 @@ priv fn decode_metadata(data: [u8], mut c: Cursor) -> Metadata fails { Error } {
         binary_format_minor_version: required(c, move minor, "binary_format_minor_version")?.to_u16(),
         build_epoch: required(c, move build_epoch, "build_epoch")?,
         database_type: required(c, move database_type, "database_type")?,
-        description: required(c, move description, "description")?,
+        description: description ?? std.BTreeMap.new(),
         ip_version: required(c, move ip_version, "ip_version")?.to_u16(),
         languages: languages ?? [],
         node_count: required(c, move node_count, "node_count")?.to_u32(),
@@ -145,8 +148,12 @@ priv fn exact_uint(data: [u8], mut c: Cursor, kind: Kind, key: [u8]) -> u64 fail
 }
 
 priv fn set_once<T>(mut slot: Option<T>, move value: T, c: Cursor, key: [u8]) fails { Error } {
-    if slot is .Some(_) { fail mismatch(c, "duplicate metadata key `${std.text.from_utf8_lossy(key)}`") }
+    if slot is .Some(_) { fail duplicate_key(c, key) }
     slot = .Some(move value)
+}
+
+priv fn duplicate_key(c: Cursor, key: [u8]) -> Error {
+    mismatch(c, "duplicate metadata key `${std.text.from_utf8_lossy(key)}`")
 }
 
 priv fn required<T>(c: Cursor, move slot: Option<T>, name: str) -> T fails { Error } {

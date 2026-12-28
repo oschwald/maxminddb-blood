@@ -8,9 +8,11 @@ namespace maxminddb
 pub enum Error {
     /// The file breaks the MaxMind DB format.
     InvalidDatabase { message: str, offset: Option<u64> },
-    /// The record does not fit the requested type.
+    /// The record does not fit the requested type, or the metadata has a
+    /// missing key, a repeated key or a value of the wrong type.
     Decoding { message: str, offset: Option<u64>, path: Option<str> },
-    /// The record needs more work or memory than one decode call can use.
+    /// The record or the metadata needs more work or memory than one decode
+    /// can use.
     ResourceLimit { message: str, offset: Option<u64>, path: Option<str> },
     /// The caller passed an argument that this database cannot answer.
     InvalidInput { message: str },
