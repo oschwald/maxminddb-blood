@@ -99,6 +99,26 @@ pub fn LookupResult.offset(l: LookupResult) -> Option<u64> { l.offset }
 /// The network that the address is in, also when it has no record.
 pub fn LookupResult.network(l: LookupResult) -> Network { l.network }
 
+/// Decodes the record. Gives `.None` if the network has no record.
+pub fn LookupResult.decode<T: Record>(l: LookupResult) -> Option<T> from {} fails { Error } {
+    let .Some(at) = l.offset else { return .None }
+    .Some(decode_at<T>(l.section, at, l.base)?)
+}
+
+/// Decodes one value inside the record, without the values around it. Gives
+/// `.None` if the network has no record or the record does not have the path.
+/// An empty path selects the whole record.
+pub fn LookupResult.decode_path<T: Record>(l: LookupResult, path: [PathElement]) -> Option<T> from {} fails { Error } {
+    let .Some(at) = l.offset else { return .None }
+    let c = cursor_at(at, l.base)
+    for i in 0..path.len() {
+        let found = enter_element(l.section, mut c, path[i]) catch { e => fail with_path(move e, path[0..i + 1]) }
+        if !found { return .None }
+    }
+    let value: T = decode_value(l.section, mut c) catch { e => fail with_path(move e, path) }
+    .Some(move value)
+}
+
 /// Follows up to `bits` address bits, which start at the top of `high` and
 /// continue in `low`. Stops early at a record that is not a node.
 priv fn descend(data: [u8], m: Metadata, from: Descent, high: u64, low: u64, bits: u64) -> Descent {
