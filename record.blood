@@ -1,0 +1,247 @@
+namespace maxminddb
+
+/// Attributes of `@derive(maxminddb.Record)`. Write them on a field, as in
+/// `@maxminddb.Record(rename: "pt-BR")`.
+pub struct Attrs {
+    /// The key in the database, if it is not the field's name.
+    pub rename: str = "",
+}
+
+/// A type that can be decoded from a database record.
+///
+/// Derive it for structs with named fields. A missing `Option` field is
+/// `.None`, a missing field with a default uses the default, and any other
+/// missing field is an error. Keys without a field are skipped.
+@deriver(
+    maxminddb.derive_record,
+    attrs: maxminddb.Attrs,
+    uses: [
+        maxminddb.Entries,
+        maxminddb.begin_map,
+        maxminddb.next_entry,
+        maxminddb.read_key,
+        maxminddb.key_is,
+        maxminddb.skip_value,
+        maxminddb.missing_field,
+        maxminddb.duplicate_field,
+        std.Option,
+    ],
+)
+pub trait Record {
+    fn decode(data: [u8], mut c: Cursor) -> Self from {} fails { Error }
+}
+
+/// The content of a bytes value. `Vec<u8>` is an array of numbers instead.
+@derive(Eq, Show)
+pub struct Blob { pub bytes: Vec<u8> }
+
+/// Decodes the value at `at` with full limits. `base` is the file offset of
+/// `data`.
+priv fn decode_at<T: Record>(data: [u8], at: u64, base: u64) -> T from {} fails { Error } {
+    let c = cursor_at(at, base)
+    T.decode(data, mut c)?
+}
+
+impl Record for bool {
+    fn decode(data: [u8], mut c: Cursor) -> bool fails { Error } {
+        let o = open_value(data, mut c)?
+        expect(c, o, .Bool, "bool")?
+        close_value(mut c, o)
+        o.header.size == 1
+    }
+}
+
+impl Record for u8 {
+    fn decode(data: [u8], mut c: Cursor) -> u8 fails { Error } {
+        let v = read_unsigned(data, mut c, 8, "u8")?
+        if v > 255 { fail mismatch(c, "$v does not fit in u8") }
+        v.to_u8()
+    }
+}
+
+impl Record for u16 {
+    fn decode(data: [u8], mut c: Cursor) -> u16 fails { Error } {
+        read_unsigned(data, mut c, 2, "u16")?.to_u16()
+    }
+}
+
+impl Record for u32 {
+    fn decode(data: [u8], mut c: Cursor) -> u32 fails { Error } {
+        read_unsigned(data, mut c, 4, "u32")?.to_u32()
+    }
+}
+
+impl Record for u64 {
+    fn decode(data: [u8], mut c: Cursor) -> u64 fails { Error } { read_unsigned(data, mut c, 8, "u64")? }
+}
+
+impl Record for uint.U128 {
+    fn decode(data: [u8], mut c: Cursor) -> uint.U128 fails { Error } {
+        let o = open_value(data, mut c)?
+        let size = o.header.size
+        if o.header.kind != .Uint128 && unsigned_width(o.header.kind) == 0 {
+            fail wrong_type(c, o, "U128")
+        }
+        let high_size = if size > 8 { size - 8 } else { 0 }
+        let high = read_big_endian(data, mut c, high_size)?
+        let low = read_big_endian(data, mut c, size - high_size)?
+        close_value(mut c, o)
+        uint.U128.from_halves(high, low)
+    }
+}
+
+impl Record for i32 {
+    fn decode(data: [u8], mut c: Cursor) -> i32 fails { Error } {
+        let o = open_value(data, mut c)?
+        if o.header.kind != .Int32 && o.header.kind != .Uint16 { fail wrong_type(c, o, "i32") }
+        let bits = read_uint(data, mut c, o.header)?
+        close_value(mut c, o)
+        // Reinterprets the 32 bits as signed.
+        bits.to_u32().to_i32()
+    }
+}
+
+impl Record for f32 {
+    fn decode(data: [u8], mut c: Cursor) -> f32 fails { Error } {
+        let o = open_value(data, mut c)?
+        expect(c, o, .Float, "f32")?
+        let bits = read_uint(data, mut c, o.header)?
+        close_value(mut c, o)
+        f32.from_bits(bits.to_u32())
+    }
+}
+
+impl Record for f64 {
+    fn decode(data: [u8], mut c: Cursor) -> f64 fails { Error } {
+        let o = open_value(data, mut c)?
+        if o.header.kind != .Double && o.header.kind != .Float { fail wrong_type(c, o, "f64") }
+        let bits = read_uint(data, mut c, o.header)?
+        close_value(mut c, o)
+        if o.header.kind == .Double {
+            f64.from_bits(bits)
+        } else {
+            f32.from_bits(bits.to_u32()).to_f64()
+        }
+    }
+}
+
+impl Record for str {
+    fn decode(data: [u8], mut c: Cursor) -> str fails { Error } {
+        let o = open_value(data, mut c)?
+        expect(c, o, .Text, "str")?
+        let text = to_text(c, read_payload(data, mut c, o.header)?)?
+        close_value(mut c, o)
+        text
+    }
+}
+
+impl Record for Blob {
+    fn decode(data: [u8], mut c: Cursor) -> Blob fails { Error } {
+        let o = open_value(data, mut c)?
+        expect(c, o, .Bytes, "Blob")?
+        let bytes = std.slice.to_vec(read_payload(data, mut c, o.header)?)
+        close_value(mut c, o)
+        Blob { bytes }
+    }
+}
+
+impl<T: Record> Record for Option<T> {
+    fn decode(data: [u8], mut c: Cursor) -> Option<T> fails { Error } { .Some(T.decode(data, mut c)?) }
+}
+
+impl<T: Record> Record for Vec<T> {
+    fn decode(data: [u8], mut c: Cursor) -> Vec<T> fails { Error } {
+        let o = open_value(data, mut c)?
+        expect(c, o, .Array, "array")?
+        enter_container(mut c, o.header)?
+        let out: Vec<T> = []
+        for _ in 0..o.header.size { out.push(T.decode(data, mut c)?) }
+        leave_container(mut c)
+        close_value(mut c, o)
+        out
+    }
+}
+
+impl<T: Record> Record for std.BTreeMap<str, T> {
+    fn decode(data: [u8], mut c: Cursor) -> std.BTreeMap<str, T> fails { Error } {
+        let out: std.BTreeMap<str, T> = std.BTreeMap.new()
+        let entries = begin_map(data, mut c)?
+        while next_entry(mut entries, mut c) {
+            let key = to_text(c, read_charged_key(data, mut c)?)?
+            let value = T.decode(data, mut c)?
+            out.insert(move key, move value)
+        }
+        out
+    }
+}
+
+/// The entries of a map that remain to be read.
+///
+/// Support for derived code. Do not use this type.
+pub struct Entries { priv left: u64, priv opened: Opened }
+
+/// Support for derived code. Do not call this function.
+pub fn begin_map(data: [u8], mut c: Cursor) -> Entries fails { Error } {
+    let opened = open_value(data, mut c)?
+    expect(c, opened, .Map, "map")?
+    enter_container(mut c, opened.header)?
+    Entries { left: opened.header.size, opened }
+}
+
+/// Whether another entry follows. After the last one, moves past the map.
+///
+/// Support for derived code. Do not call this function.
+pub fn next_entry(mut e: Entries, mut c: Cursor) -> bool {
+    if e.left > 0 {
+        e.left -= 1
+        return true
+    }
+    leave_container(mut c)
+    close_value(mut c, e.opened)
+    false
+}
+
+/// Support for derived code. Do not call this function.
+pub fn key_is(key: [u8], name: str) -> bool { std.bytes.eq(key, name) }
+
+/// Support for derived code. Do not call this function.
+pub fn missing_field<T>(c: Cursor, name: str) -> T fails { Error } {
+    fail mismatch(c, "missing field `$name`")
+}
+
+/// Support for derived code. Do not call this function.
+pub fn duplicate_field(c: Cursor, name: str) fails { Error } {
+    fail mismatch(c, "duplicate field `$name`")
+}
+
+/// Reads a uint16, uint32 or uint64 that is at most `width` bytes wide.
+priv fn read_unsigned(data: [u8], mut c: Cursor, width: u64, name: str) -> u64 fails { Error } {
+    let o = open_value(data, mut c)?
+    let stored = unsigned_width(o.header.kind)
+    if stored == 0 || stored > width { fail wrong_type(c, o, name) }
+    let v = read_uint(data, mut c, o.header)?
+    close_value(mut c, o)
+    v
+}
+
+/// The width in bytes of an unsigned type that fits in `u64`, or 0.
+priv fn unsigned_width(k: Kind) -> u64 {
+    match k {
+        .Uint16 => 2,
+        .Uint32 => 4,
+        .Uint64 => 8,
+        _ => 0,
+    }
+}
+
+priv fn expect(c: Cursor, o: Opened, kind: Kind, name: str) fails { Error } {
+    if o.header.kind != kind { fail wrong_type(c, o, name) }
+}
+
+priv fn wrong_type(c: Cursor, o: Opened, name: str) -> Error {
+    mismatch(c, "expected $name, got ${kind_name(o.header.kind)}")
+}
+
+priv fn to_text(c: Cursor, bytes: [u8]) -> str fails { Error } {
+    std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => fail invalid(c, "invalid UTF-8 in string") }
+}

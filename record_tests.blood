@@ -1,0 +1,212 @@
+namespace maxminddb
+
+@derive(maxminddb.Record, Eq, Show)
+priv struct Sample {
+    iso: str,
+    n: Option<u32>,
+    d: u32 = 5,
+    @maxminddb.Record(rename: "pt-BR") br: Option<str>,
+}
+
+@derive(maxminddb.Record)
+priv struct Deep { d: Vec<Deep> }
+
+@derive(maxminddb.Record, Copy)
+priv struct OptionalDefault { n: Option<u32> = .Some(9) }
+
+priv fn first<T: Record>(data: [u8]) -> T fails { Error } { decode_at(data, 0, 0)? }
+
+/// The variant of the error that decoding `data` as `T` gives, and its message.
+priv fn refusal<T: Record>(data: [u8]) -> str {
+    let r: Result<T, Error> = try decode_at<T>(data, 0, 0)
+    match r {
+        .Ok(_) => "no error",
+        .Err(e) => match e {
+            .InvalidDatabase { message, .. } => "InvalidDatabase: $message",
+            .Decoding { message, .. } => "Decoding: $message",
+            .ResourceLimit { message, .. } => "ResourceLimit: $message",
+            .InvalidInput { message } => "InvalidInput: $message",
+        },
+    }
+}
+
+/// A map with the entry `iso: "SE"`, then the encoded entries in `rest`.
+priv fn sample_with(entries: u8, rest: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = [0xE0 + entries, 0x43, 0x69, 0x73, 0x6F, 0x42, 0x53, 0x45]
+    for b in rest { out.push(b) }
+    out
+}
+
+priv fn plain_sample() -> Sample { Sample { iso: "SE", n: .None, d: 5, br: .None } }
+
+priv fn nested_records(n: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..n {
+        out.push(0xE1)
+        out.push(0x41)
+        out.push(0x64)
+        out.push(if i + 1 < n { 0x01 } else { 0x00 })
+        out.push(0x04)
+    }
+    out
+}
+
+test "derived struct uses default and none" {
+    assert first<Sample>(sample_with(1, []))? == plain_sample()
+}
+
+test "derived struct uses renamed key" {
+    let br: Vec<u8> = [0x45, 0x70, 0x74, 0x2D, 0x42, 0x52, 0x41, 0x78]
+    assert first<Sample>(sample_with(2, br))?.br == .Some("x")
+}
+
+test "stored values replace defaults" {
+    let d: Vec<u8> = [0x41, 0x64, 0xA1, 0x07]
+    assert first<Sample>(sample_with(2, d))?.d == 7
+    let empty: Vec<u8> = [0xE0]
+    assert first<OptionalDefault>(empty)?.n == .Some(9)
+}
+
+test "unknown key is skipped" {
+    let z: Vec<u8> = [0x41, 0x7A, 0xE1, 0x41, 0x79, 0xA1, 0x01]
+    assert first<Sample>(sample_with(2, z))? == plain_sample()
+}
+
+test "absent required field fails" {
+    let data: Vec<u8> = [0xE0]
+    assert refusal<Sample>(data) == "Decoding: missing field `iso`"
+}
+
+test "repeated field fails" {
+    let again: Vec<u8> = [0x43, 0x69, 0x73, 0x6F, 0x42, 0x44, 0x45]
+    assert refusal<Sample>(sample_with(2, again)) == "Decoding: duplicate field `iso`"
+}
+
+test "wrong type in an option fails" {
+    let n: Vec<u8> = [0x41, 0x6E, 0x41, 0x78]
+    assert refusal<Sample>(sample_with(2, n)) == "Decoding: expected u32, got string"
+}
+
+test "struct from another type fails" {
+    let data: Vec<u8> = [0xA1, 0x01]
+    assert refusal<Sample>(data) == "Decoding: expected map, got uint16"
+}
+
+test "widening follows the source type" {
+    let data: Vec<u8> = [0xA1, 0x64]
+    assert first<i32>(data)? == 100
+    assert first<u8>(data)? == 100
+    assert first<u32>(data)? == 100
+    assert first<u64>(data)? == 100
+    assert first<uint.U128>(data)? == uint.U128.from_u64(100)
+}
+
+test "narrowing is refused" {
+    let data: Vec<u8> = [0xC1, 0x01]
+    assert refusal<u16>(data) == "Decoding: expected u16, got uint32"
+    assert refusal<i32>(data) == "Decoding: expected i32, got uint32"
+}
+
+test "u8 checks the value" {
+    let small: Vec<u8> = [0xC2, 0x00, 0xFF]
+    let large: Vec<u8> = [0xA2, 0x01, 0x00]
+    assert first<u8>(small)? == 255
+    assert refusal<u8>(large) == "Decoding: 256 does not fit in u8"
+}
+
+test "int32 is signed" {
+    let negative: Vec<u8> = [0x04, 0x01, 0xF0, 0x00, 0x00, 0x00]
+    let short: Vec<u8> = [0x01, 0x01, 0xFF]
+    assert first<i32>(negative)? == -268435456
+    assert first<i32>(short)? == 255
+}
+
+test "uint128 uses every byte" {
+    let nine: Vec<u8> = [0x09, 0x03, 1, 0, 0, 0, 0, 0, 0, 0, 2]
+    let full: Vec<u8> = [0x10, 0x03, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3]
+    assert first<uint.U128>(nine)? == uint.U128.from_halves(1, 2)
+    assert first<uint.U128>(full)? == uint.U128.from_halves(72057594037927936, 3)
+}
+
+test "floats" {
+    let double: Vec<u8> = [0x68, 0x3F, 0xF8, 0, 0, 0, 0, 0, 0]
+    let float: Vec<u8> = [0x04, 0x08, 0x3F, 0xC0, 0, 0]
+    assert first<f64>(double)? == 1.5
+    assert first<f64>(float)? == 1.5
+    assert first<f32>(float)? == 1.5
+    assert refusal<f32>(double) == "Decoding: expected f32, got double"
+}
+
+test "bool and blob" {
+    let yes: Vec<u8> = [0x01, 0x07]
+    let bytes: Vec<u8> = [0x82, 0x00, 0xFF]
+    assert first<bool>(yes)?
+    assert first<Blob>(bytes)?.bytes == [0x00, 0xFF]
+    assert refusal<Vec<u8>>(bytes) == "Decoding: expected array, got bytes"
+}
+
+test "pointer to a value" {
+    let data: Vec<u8> = [0x20, 0x02, 0xA1, 0x07]
+    assert first<u16>(data)? == 7
+}
+
+test "decoding continues after a pointer" {
+    // An array of two pointers to the uint16 after it.
+    let data: Vec<u8> = [0x02, 0x04, 0x20, 0x06, 0x20, 0x06, 0xA1, 0x07]
+    assert first<Vec<u16>>(data)? == [7, 7]
+}
+
+test "pointer to a pointer fails" {
+    let data: Vec<u8> = [0x20, 0x02, 0x20, 0x04, 0xA1, 0x07]
+    assert refusal<u16>(data) == "InvalidDatabase: pointer to another pointer"
+}
+
+test "pointer outside the data fails" {
+    let data: Vec<u8> = [0x20, 0x02]
+    assert refusal<u16>(data) == "InvalidDatabase: pointer leads outside the data"
+}
+
+test "map keeps the last repeated key" {
+    let data: Vec<u8> = [0xE2, 0x41, 0x61, 0xA1, 0x01, 0x41, 0x61, 0xA1, 0x02]
+    let m = first<std.BTreeMap<str, u32>>(data)?
+    assert m.len() == 1
+    assert m.get_cloned("a") == .Some(2)
+}
+
+test "invalid text fails when requested" {
+    let data: Vec<u8> = [0x41, 0xFF]
+    assert refusal<str>(data) == "InvalidDatabase: invalid UTF-8 in string"
+}
+
+test "invalid text is ignored when skipped" {
+    let z: Vec<u8> = [0x41, 0x7A, 0x41, 0xFF]
+    assert first<Sample>(sample_with(2, z))? == plain_sample()
+}
+
+test "decoding stops at 512 levels" {
+    // Each record is a map and an array.
+    assert refusal<Deep>(nested_records(256)) == "no error"
+    assert refusal<Deep>(nested_records(257)) == "InvalidDatabase: exceeded maximum data structure depth"
+}
+
+test "large declared array does not allocate" {
+    let data: Vec<u8> = [0x1F, 0x04, 0xFF, 0xFF, 0xFF]
+    assert refusal<Vec<u32>>(data) == "ResourceLimit: exceeded maximum number of data structure values"
+}
+
+test "map keys count toward the payload limit" {
+    // 513 entries share one 4,096-byte key, which is over 2 MiB in total.
+    let data: Vec<u8> = [0x5E, 0x0E, 0xE3]
+    for _ in 0..4096 { data.push(0x61) }
+    let start = data.len()
+    data.push(0xFE)
+    data.push(0x00)
+    data.push(0xE4)
+    for _ in 0..513 {
+        data.push(0x20)
+        data.push(0x00)
+        data.push(0xA0)
+    }
+    let r: Result<std.BTreeMap<str, u16>, Error> = try decode_at<std.BTreeMap<str, u16>>(data, start, 0)
+    assert r is .Err(.ResourceLimit { .. })
+}

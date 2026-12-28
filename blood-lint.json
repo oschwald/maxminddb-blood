@@ -1,1 +1,1 @@
-{ "affine": ["maxminddb.Cursor"] }
+{ "affine": ["maxminddb.Cursor", "maxminddb.Entries"] }
