@@ -1,5 +1,8 @@
 namespace maxminddb
 
+/// The number of address bits that the index of IPv4 lookups covers.
+priv const INDEX_BITS: u64 = 10
+
 /// An open MaxMind DB file. It owns the file's bytes.
 pub struct Reader {
     priv data: Vec<u8>,
@@ -9,6 +12,9 @@ pub struct Reader {
     priv data_end: u64,
     /// The record where IPv4 lookups start, and its depth in the tree.
     priv ipv4_start: Descent,
+    /// Where the walk is after the first `INDEX_BITS` bits of an IPv4 address,
+    /// or earlier if it ends before that.
+    priv ipv4_index: Vec<Descent>,
 }
 
 /// A record that a walk through the search tree stopped at, and how many
@@ -41,7 +47,12 @@ pub fn Reader.from_bytes(move data: Vec<u8>) -> Reader fails { Error } {
     } else {
         Descent { record: 0, depth: 0 }
     }
-    Reader { data, metadata, data_start, data_end, ipv4_start }
+    let ipv4_index: Vec<Descent> = Vec.with_capacity<Descent>(1 << INDEX_BITS)
+    for i in 0..1 << INDEX_BITS {
+        let from = Descent { record: ipv4_start.record, depth: 0 }
+        ipv4_index.push(descend(data, metadata, from, i << (64 - INDEX_BITS), 0, INDEX_BITS))
+    }
+    Reader { data, metadata, data_start, data_end, ipv4_start, ipv4_index }
 }
 
 pub fn Reader.metadata(r: Reader) -> view Metadata from { r } { r.metadata }
@@ -57,7 +68,8 @@ pub fn Reader.lookup(r: Reader, ip: std.sys.IpAddr) -> LookupResult from { r } f
     let network = match ip {
         .V4(v4) => {
             let start = r.ipv4_start
-            found = descend(r.data, r.metadata, Descent { record: start.record, depth: 0 }, v4.bits().to_u64() << 32, 0, 32)
+            let word = v4.bits().to_u64() << 32
+            found = descend(r.data, r.metadata, r.ipv4_index[word >> (64 - INDEX_BITS)], word, 0, 32)
             if start.record < node_count {
                 network_containing(ip, found.depth.to_u8())
             } else {
@@ -119,33 +131,37 @@ pub fn LookupResult.decode_path<T: Record>(l: LookupResult, path: [PathElement])
     .Some(move value)
 }
 
-/// Follows up to `bits` address bits, which start at the top of `high` and
-/// continue in `low`. Stops early at a record that is not a node.
-priv fn descend(data: [u8], m: Metadata, from: Descent, high: u64, low: u64, bits: u64) -> Descent {
+/// Follows the address bits from `from.depth` to `to`. The bits start at the
+/// top of `high` and continue in `low`. Stops early at a record that is not a
+/// node.
+priv fn descend(data: [u8], m: Metadata, from: Descent, high: u64, low: u64, to: u64) -> Descent {
     let node_count = m.node_count.to_u64()
+    let record_size = m.record_size
     let record = from.record
-    let word = high
-    for i in 0..bits {
-        if record >= node_count { return Descent { record, depth: from.depth + i } }
-        if i == 64 { word = low }
-        let bit = (word >> (63 - i % 64)) & 1
-        record = read_record(data, m.record_size, record, bit)
+    let depth = from.depth
+    while depth < to && record < node_count {
+        let word = if depth < 64 { high } else { low }
+        record = read_record(data, record_size, record, (word >> (63 - depth % 64)) & 1)
+        depth += 1
     }
-    Descent { record, depth: from.depth + bits }
+    Descent { record, depth }
 }
 
-/// Reads the left (0) or right (1) record of a node.
+/// Reads the left (0) or right (1) record of a node. Reads 4 bytes at once,
+/// which can pass the end of the tree but not the end of the separator.
+@inline(always)
 priv fn read_record(data: [u8], record_size: u16, node: u64, bit: u64) -> u64 {
-    if record_size == 24 {
-        let at = node * 6 + bit * 3
-        (data[at].to_u64() << 16) | (data[at + 1].to_u64() << 8) | data[at + 2].to_u64()
-    } else if record_size == 28 {
+    if record_size == 28 {
         // The middle byte holds the top 4 bits of both records.
         let at = node * 7
-        let middle = data[at + 3].to_u64()
-        let top = if bit == 0 { middle >> 4 } else { middle & 15 }
-        let low = at + bit * 4
-        (top << 24) | (data[low].to_u64() << 16) | (data[low + 1].to_u64() << 8) | data[low + 2].to_u64()
+        if bit == 0 {
+            let word = std.bytes.load_u32_be(data, at).to_u64()
+            (word >> 8) | ((word & 0xF0) << 20)
+        } else {
+            std.bytes.load_u32_be(data, at + 3).to_u64() & 0x0FFFFFFF
+        }
+    } else if record_size == 24 {
+        std.bytes.load_u32_be(data, node * 6 + bit * 3).to_u64() >> 8
     } else {
         std.bytes.load_u32_be(data, node * 8 + bit * 4).to_u64()
     }
