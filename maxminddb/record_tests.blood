@@ -177,6 +177,12 @@ test "invalid text fails when requested" {
     assert refusal<str>(data) == "InvalidDatabase: invalid UTF-8 in string"
 }
 
+test "invalid text behind a pointer reports where the text ends" {
+    let data: Vec<u8> = [0x20, 0x02, 0x41, 0xFF]
+    let r: Result<str, Error> = try decode_at<str>(data, 0, 0)
+    assert r is .Err(.InvalidDatabase { offset: .Some(4), .. })
+}
+
 test "invalid text is ignored when skipped" {
     let z: Vec<u8> = [0x41, 0x7A, 0x41, 0xFF]
     assert first<Sample>(sample_with(2, z))? == plain_sample()

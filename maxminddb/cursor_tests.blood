@@ -181,6 +181,12 @@ test "error text has the message, offset and path" {
     assert Error.InvalidInput { message: "bad" }.text() == "bad"
 }
 
+test "skipping refuses a short value that is cut off" {
+    // An array of "a" and a text of 2 bytes that has only 1.
+    let data: Vec<u8> = [0x02, 0x04, 0x41, 'a', 0x42, 'b']
+    assert invalid_message(try skipped(data)) == "unexpected end of the data"
+}
+
 test "the skip table agrees with the headers" {
     for control in 0..256 {
         if FOLLOWING[control] == NO_LENGTH { continue }
