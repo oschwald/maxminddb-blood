@@ -157,6 +157,14 @@ test "pointer outside the data fails" {
     assert refusal<u16>(data) == "InvalidDatabase: pointer leads outside the data"
 }
 
+test "only keys that become text must be valid UTF-8" {
+    // {"\xFF": "a"}
+    let data: Vec<u8> = [0xE1, 0x41, 0xFF, 0x41, 'a']
+    assert refusal<std.BTreeMap<str, str>>(data) == "InvalidDatabase: invalid UTF-8 in string"
+    // The struct skips the key.
+    assert refusal<OptionalDefault>(data) == "no error"
+}
+
 test "map keeps the last repeated key" {
     let data: Vec<u8> = [0xE2, 0x41, 0x61, 0xA1, 0x01, 0x41, 0x61, 0xA1, 0x02]
     let m = first<std.BTreeMap<str, u32>>(data)?
