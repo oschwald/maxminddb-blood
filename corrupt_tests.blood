@@ -1,0 +1,212 @@
+namespace maxminddb
+
+@derive(maxminddb.Record)
+priv struct After { after: str }
+
+@derive(maxminddb.Record, Copy)
+priv struct Unrelated { x: Option<u32> }
+
+@derive(maxminddb.Record, Eq)
+priv struct Scalars { boolean: bool, uint16: u16, array: Vec<u16> }
+
+/// The record for `text` in a bad-data file, decoded as `T`.
+priv fn bad_record<T: Record>(file: str, text: str) -> T
+    needs { std.sys.Fs }
+    fails { Error, std.sys.IoError, std.Malformed } {
+    let reader = open_bad(file)?
+    let .Some(v) = reader.lookup(address(text)?)?.decode<T>()? else {
+        fail Error.InvalidInput { message: "no record for $text in $file" }
+    }
+    v
+}
+
+/// What decoding the record for `text` in a bad-data file as `T` gives.
+priv fn bad_outcome<T: Record>(file: str, text: str) -> str
+    needs { std.sys.Fs }
+    fails { Error, std.sys.IoError, std.Malformed } {
+    let reader = open_bad(file)?
+    outcome<T>(reader.lookup(address(text)?)?)
+}
+
+/// The error that `decode_path` gives for `1.2.3.4` in a bad-data file.
+priv fn bad_path(file: str, path: [PathElement]) -> Error
+    needs { std.sys.Fs }
+    fails { Error, std.sys.IoError, std.Malformed } {
+    let reader = open_bad(file)?
+    let result = reader.lookup(address("1.2.3.4")?)?
+    let r: Result<Option<str>, Error> = try result.decode_path<str>(path)
+    match r {
+        .Ok(_) => Error.InvalidInput { message: "no error" },
+        .Err(e) => e.clone(),
+    }
+}
+
+test "smallest data sections" {
+    provide { std.sys.Host } {
+        assert bad_outcome<str>("data-section-empty", "1.2.3.4")? == "none"
+        assert bad_record<std.BTreeMap<str, str>>("data-section-1-byte", "1.2.3.4")?.len() == 0
+        assert bad_record<str>("data-section-2-bytes", "1.2.3.4")? == "a"
+        assert bad_record<Blob>("data-ends-at-metadata-marker", "1.2.3.4")?.bytes == std.bytes.of_str("ab")
+    }
+}
+
+test "only the last marker starts the metadata" {
+    provide { std.sys.Host } {
+        let blob = bad_record<Blob>("data-contains-metadata-marker", "1.2.3.4")?
+        assert std.bytes.eq(blob.bytes, MARKER)
+    }
+}
+
+test "values do not extend into the metadata" {
+    let end = "InvalidDatabase: unexpected end of the data"
+    provide { std.sys.Host } {
+        assert bad_outcome<str>("data-section-truncated-size", "1.2.3.4")? == end
+        assert bad_outcome<Blob>("data-extends-into-metadata-marker", "1.2.3.4")? == end
+        let pointer = bad_outcome<std.BTreeMap<str, str>>("pointer-into-metadata", "1.2.3.4")?
+        assert pointer == "InvalidDatabase: pointer leads outside the data"
+    }
+}
+
+test "stored boolean of size 2 fails" {
+    provide { std.sys.Host } {
+        assert bad_outcome<bool>("boolean-size-2", "1.2.3.4")? == "InvalidDatabase: boolean of size 2"
+    }
+}
+
+test "pointers to scalars" {
+    provide { std.sys.Host } {
+        let file = "pointers-to-scalars"
+        assert bad_record<Scalars>(file, "0.0.0.0")? == Scalars { boolean: false, uint16: 0, array: [0] }
+        assert !bad_record<bool>(file, "128.0.0.0")?
+        assert bad_record<u16>(file, "192.0.0.0")? == 0
+        assert bad_outcome<u16>(file, "64.0.0.0")? == "none"
+    }
+}
+
+test "undefined types fail when skipped" {
+    let cases: Vec<(str, str)> = [
+        ("extended-type-0", "invalid extended type byte 0"),
+        ("extended-type-9", "unknown data type: 16"),
+        ("container-type", "unknown data type: 12"),
+        ("end-marker-type", "unknown data type: 13"),
+    ]
+    provide { std.sys.Host } {
+        for case in cases {
+            let want = "InvalidDatabase: ${case.1}"
+            assert bad_outcome<After>(case.0, "1.2.3.4")? == want
+            assert describe_error(bad_path(case.0, [.Key("after")])?) == want
+        }
+    }
+}
+
+test "map keys must be strings" {
+    // The offsets are the same as in maxminddb-rust.
+    let cases: Vec<(str, str, u64)> = [
+        ("non-string-map-key", "5", 24),
+        ("non-string-pointer-map-key", "5", 25),
+        ("non-string-bytes-map-key", "4", 24),
+    ]
+    provide { std.sys.Host } {
+        for case in cases {
+            let message = "expected string map key, got type ${case.1}"
+            assert bad_outcome<std.BTreeMap<str, str>>(case.0, "1.2.3.4")? == "InvalidDatabase: $message"
+            let want = Error.InvalidDatabase { message, offset: .Some(case.2) }
+            assert bad_path(case.0, [.Key("ip")])? == want
+        }
+    }
+}
+
+test "keys are only checked in maps that are read" {
+    provide { std.sys.Host } {
+        let file = "non-string-nested-map-key"
+        assert bad_record<After>(file, "1.2.3.4")?.after == "test"
+        let inside = describe_error(bad_path(file, [.Key("map"), .Key("x")])?)
+        assert inside == "InvalidDatabase: expected string map key, got type 5"
+    }
+}
+
+test "deep nesting in an ignored value fails" {
+    provide { std.sys.Host } {
+        let deep = "InvalidDatabase: exceeded maximum data structure depth"
+        assert bad_outcome<maxminddb.geoip2.City>("deep-nesting", "1.1.1.1")? == deep
+        assert bad_outcome<Tree>("deep-array-nesting", "1.1.1.1")? == deep
+    }
+}
+
+test "broken double in an ignored field fails" {
+    provide { std.sys.Host } {
+        let reader = open_test("GeoIP2-City-Test-Broken-Double-Format")?
+        let error = outcome<Unrelated>(reader.lookup(address("2001:220::")?)?)
+        assert error.starts_with("InvalidDatabase: ")
+    }
+}
+
+/// Opens `data`, then looks up and decodes the records of some addresses in
+/// several ways. Gives how many calls returned a record. An error is a valid
+/// result, so the tests that use this only check that nothing traps.
+priv fn exercise(move data: Vec<u8>, addresses: Vec<str>) -> u64 fails { std.Malformed } {
+    let opened: Result<Reader, Error> = try Reader.from_bytes(move data)
+    let .Ok(reader) = move opened else { return 0 }
+    let values: u64 = 0
+    for text in addresses {
+        let looked_up: Result<LookupResult, Error> = try reader.lookup(address(text)?)
+        if looked_up is .Ok(result) {
+            let outcomes: Vec<str> = [
+                outcome<maxminddb.geoip2.City>(result),
+                outcome<Every>(result),
+                outcome<std.BTreeMap<str, str>>(result),
+                outcome<Vec<Blob>>(result),
+                outcome<Tree>(result),
+                path_text(result, [.Key("array"), .IndexFromEnd(0)]),
+            ]
+            for o in outcomes { if o == "value" { values += 1 } }
+        }
+    }
+    values
+}
+
+test "no broken file traps" {
+    let addresses: Vec<str> = ["0.0.0.0", "1.1.1.1", "128.0.0.1", "255.255.255.255", "::", "2001:220::"]
+    provide { std.sys.Host } {
+        let directories: Vec<str> = [
+            "test-data/bad-data/libmaxminddb",
+            "test-data/bad-data/maxminddb-golang",
+            "test-data/bad-data/maxminddb-python",
+            "test-data/test-data",
+        ]
+        let bad: u64 = 0
+        let values: u64 = 0
+        for directory in directories {
+            for entry in std.sys.Fs.list(directory)? {
+                let name = entry.name.clone()
+                let is_bad = directory.contains("bad-data")
+                if name.ends_with(".mmdb") && (is_bad || name.contains("broken") || name.contains("Broken") || name.contains("dos")) {
+                    if is_bad { bad += 1 }
+                    values += exercise(std.sys.Fs.read("$directory/$name")?, addresses)?
+                }
+            }
+        }
+        assert bad == 51
+        // Some of these files are valid, so the calls above did real work.
+        assert values > 0
+    }
+}
+
+test "changed bytes never trap" (seed: u64) {
+    let addresses: Vec<str> = ["1.1.1.0", "::1.1.1.0"]
+    provide { std.sys.Host } {
+        let original = std.sys.Fs.read("${TEST_DATA}MaxMind-DB-test-decoder.mmdb")?
+        let random = std.rand.seeded(seed)
+        let values: u64 = 0
+        for _ in 0..500 {
+            let data = original.clone()
+            for _ in 0..random.below(8) + 1 {
+                let at = random.below(data.len())
+                data[at] = random.below(256).to_u8()
+            }
+            values += exercise(move data, addresses)?
+        }
+        // Many changes leave a record that still decodes.
+        assert values > 0
+    }
+}
