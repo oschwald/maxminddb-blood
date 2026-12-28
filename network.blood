@@ -1,0 +1,41 @@
+namespace maxminddb
+
+/// An IP network: an address whose bits after `prefix` are zero.
+@derive(Copy, Eq, Show)
+pub struct Network { pub address: std.sys.IpAddr, pub prefix: u8 }
+
+/// CIDR notation, such as `89.160.20.128/25`.
+pub fn Network.text(n: Network) -> str { "${n.address.text()}/${n.prefix}" }
+
+/// The network with this prefix length that `ip` is in. `prefix` must not be
+/// longer than the address.
+priv fn network_containing(ip: std.sys.IpAddr, prefix: u8) -> Network {
+    let bits = prefix.to_u64()
+    let address: std.sys.IpAddr = match ip {
+        .V4(v4) => {
+            let word = keep_high(v4.bits().to_u64() << 32, bits)
+            .V4(std.sys.Ipv4Addr.from_bits((word >> 32).to_u32()))
+        },
+        .V6(v6) => {
+            let octets = v6.octets()
+            for i in 0..16 {
+                let before: u64 = i * 8
+                let kept = if bits > before { std.num.min(bits - before, 8) } else { 0 }
+                octets[i] = (keep_high(octets[i].to_u64() << 56, kept) >> 56).to_u8()
+            }
+            .V6(std.sys.Ipv6Addr.from_octets(octets))
+        },
+    }
+    Network { address, prefix }
+}
+
+/// Clears all but the `count` high bits.
+priv fn keep_high(word: u64, count: u64) -> u64 {
+    if count == 0 {
+        0
+    } else if count >= 64 {
+        word
+    } else {
+        word & ~(std.u64.MAX >> count)
+    }
+}

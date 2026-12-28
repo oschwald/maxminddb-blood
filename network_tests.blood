@@ -1,0 +1,16 @@
+namespace maxminddb
+
+priv fn masked(address: str, prefix: u8) -> str fails { std.Malformed } {
+    network_containing(std.sys.IpAddr.parse(address)?, prefix).text()
+}
+
+test "networks clear the bits after the prefix" {
+    assert masked("89.160.20.254", 25)? == "89.160.20.128/25"
+    assert masked("255.255.255.255", 0)? == "0.0.0.0/0"
+    assert masked("1.2.3.4", 32)? == "1.2.3.4/32"
+    assert masked("ffff::ffff", 0)? == "::/0"
+    assert masked("2001:db8:1:2:3:4:5:6", 63)? == "2001:db8:1:2::/63"
+    assert masked("2001:db8:1:2:3:4:5:6", 64)? == "2001:db8:1:2::/64"
+    assert masked("2001:db8::ffff", 124)? == "2001:db8::fff0/124"
+    assert masked("::1", 128)? == "::1/128"
+}
