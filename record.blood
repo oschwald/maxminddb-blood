@@ -39,6 +39,12 @@ pub struct Blob { pub bytes: Vec<u8> }
 /// `data`.
 priv fn decode_at<T: Record>(data: [u8], at: u64, base: u64) -> T from {} fails { Error } {
     let c = cursor_at(at, base)
+    decode_value(data, mut c)?
+}
+
+/// Decodes the value at the cursor. Code without a type parameter needs this,
+/// because `str.decode` does not name a trait function.
+priv fn decode_value<T: Record>(data: [u8], mut c: Cursor) -> T from {} fails { Error } {
     T.decode(data, mut c)?
 }
 

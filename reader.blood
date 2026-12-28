@@ -1,0 +1,25 @@
+namespace maxminddb
+
+/// An open MaxMind DB file. It owns the file's bytes.
+pub struct Reader {
+    priv data: Vec<u8>,
+    priv metadata: Metadata,
+    /// The data section is `data[data_start..data_end]`.
+    priv data_start: u64,
+    priv data_end: u64,
+}
+
+/// Reads the whole file into memory and checks that it can be searched.
+pub fn Reader.open(path: str) -> Reader needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    Reader.from_bytes(std.sys.Fs.read(path)?)?
+}
+
+/// Opens a database whose content is already in memory.
+pub fn Reader.from_bytes(move data: Vec<u8>) -> Reader fails { Error } {
+    let data_end = find_marker(data)?
+    let metadata = read_metadata(data, data_end)?
+    let data_start = layout(metadata, data_end)?
+    Reader { data, metadata, data_start, data_end }
+}
+
+pub fn Reader.metadata(r: Reader) -> view Metadata from { r } { r.metadata }
