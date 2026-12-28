@@ -39,6 +39,24 @@ test "lookup returns the matched network" {
     }
 }
 
+test "every record size leads to the right record" {
+    provide { std.sys.Host } {
+        for size in [24u64, 28, 32] {
+            let reader = open_test("MaxMind-DB-test-mixed-$size")?
+            assert reader.lookup(address("1.1.1.3")?)?.decode_path<str>([.Key("ip")])? == .Some("::1.1.1.2")
+            assert reader.lookup(address("::2:0:1")?)?.decode_path<str>([.Key("ip")])? == .Some("::2:0:0")
+        }
+    }
+}
+
+test "network gives its address and prefix" {
+    provide { std.sys.Host } {
+        let network = open_test("GeoIP2-City-Test")?.lookup(address("89.160.20.254")?)?.network()
+        assert network.address() == address("89.160.20.128")?
+        assert network.prefix() == 25
+    }
+}
+
 test "addresses in one network share an offset" {
     provide { std.sys.Host } {
         let reader = open_test("GeoIP2-City-Test")?

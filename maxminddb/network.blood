@@ -2,7 +2,13 @@ namespace maxminddb
 
 /// An IP network: an address whose bits after `prefix` are zero.
 @derive(Copy, Eq, Show)
-pub struct Network { pub address: std.sys.IpAddr, pub prefix: u8 }
+pub struct Network { priv address: std.sys.IpAddr, priv prefix: u8 }
+
+/// The first address in the network.
+pub fn Network.address(n: Network) -> std.sys.IpAddr { n.address }
+
+/// The number of leading bits that all addresses in the network share.
+pub fn Network.prefix(n: Network) -> u8 { n.prefix }
 
 /// CIDR notation, such as `89.160.20.128/25`.
 pub fn Network.text(n: Network) -> str { "${n.address.text()}/${n.prefix}" }
