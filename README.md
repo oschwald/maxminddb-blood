@@ -106,6 +106,7 @@ Install [mise](https://mise.jdx.dev/), then run:
 git submodule update --init
 mise trust
 mise install --locked
+mise exec -- blood pkg fetch
 mise exec -- blood test
 mise exec -- precious lint --all
 ```
