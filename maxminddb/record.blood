@@ -169,8 +169,8 @@ impl<T: Record> Record for Vec<T> {
         let h = open_value(data, mut c, mut back)?
         expect(c, h, .Array, "array")?
         enter_container(mut c, h)?
-        // The limit on values bounds this, because the elements are charged.
-        let out: Vec<T> = Vec.with_capacity<T>(size_of(h))
+        // The file claims the size, so do not reserve all of a large one.
+        let out: Vec<T> = Vec.with_capacity<T>(std.num.min(size_of(h), 16))
         for _ in 0..size_of(h) { out.push(T.decode(data, mut c)?) }
         leave_container(mut c)
         close_value(mut c, back)
@@ -196,6 +196,7 @@ impl<T: Record> Record for std.BTreeMap<str, T> {
 /// `next_entry`.
 ///
 /// Support for derived code. Do not call this function.
+@inline(always)
 pub fn begin_map(data: [u8], mut c: Cursor, mut back: u64) -> u64 fails { Error } {
     let h = open_value(data, mut c, mut back)?
     expect(c, h, .Map, "map")?

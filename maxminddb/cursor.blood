@@ -9,9 +9,10 @@ priv const MAX_SKIP_DEPTH: u32 = 128
 /// limit on values already bounds them.
 priv const FREE_KEY_BYTES: u64 = 32
 
+priv const NO_LENGTH: u8 = 255
+
 /// The bytes that follow each control byte, if the byte alone says how many and
 /// its type allows that. `NO_LENGTH` for the others, which need more work.
-priv const NO_LENGTH: u8 = 255
 priv const FOLLOWING: [u8; 256] = following_lengths()
 
 priv fn following_lengths() -> [u8; 256] {
@@ -227,6 +228,7 @@ priv fn read_payload(data: [u8], mut c: Cursor, h: Header) -> [u8] from { data }
 /// Reads a map key to match it with a struct's fields, which copies nothing.
 ///
 /// Support for derived code. Do not call this function.
+@inline(always)
 pub fn read_key(data: [u8], mut c: Cursor) -> [u8] from { data } fails { Error } {
     read_key_with(data, mut c, FREE_KEY_BYTES)?
 }
@@ -278,14 +280,17 @@ pub fn skip_value(data: [u8], mut c: Cursor) fails { Error } { skip_values(data,
 /// Moves past `count` values that are next to each other. Calls itself only for
 /// maps and arrays.
 priv fn skip_values(data: [u8], mut c: Cursor, count: u64, level: u32) fails { Error } {
+    // A local position, because going through the cursor is slower.
+    let at = c.at
     for _ in 0..count {
-        if c.at < data.len() {
-            let length = FOLLOWING[data[c.at].to_u64()]
-            if length != NO_LENGTH && length.to_u64() < data.len() - c.at {
-                c.at += 1 + length.to_u64()
+        if at < data.len() {
+            let length = FOLLOWING[data[at].to_u64()]
+            if length != NO_LENGTH && length.to_u64() < data.len() - at {
+                at += 1 + length.to_u64()
                 continue
             }
         }
+        c.at = at
         let h = read_header(data, mut c)?
         if is_kind(h, .Text) {
             let _ = take(data, mut c, size_of(h))?
@@ -298,7 +303,9 @@ priv fn skip_values(data: [u8], mut c: Cursor, count: u64, level: u32) fails { E
         } else if !is_kind(h, .Bool) {
             let _ = take(data, mut c, size_of(h))?
         }
+        at = c.at
     }
+    c.at = at
 }
 
 priv fn charge_children(mut c: Cursor, h: Header) fails { Error } {

@@ -180,3 +180,19 @@ test "error text has the message, offset and path" {
     assert e.text() == "expected str (offset 9, path /a)"
     assert Error.InvalidInput { message: "bad" }.text() == "bad"
 }
+
+test "the skip table agrees with the headers" {
+    for control in 0..256 {
+        if FOLLOWING[control] == NO_LENGTH { continue }
+        let data: Vec<u8> = std.slice.to_vec([0u8; 32])
+        data[0] = control.to_u8()
+        let c = cursor_at(0, 0)
+        let h = read_header(data, mut c)?
+        if is_kind(h, .Pointer) {
+            let _ = pointer_value(data, mut c, h)?
+        } else {
+            let _ = take(data, mut c, size_of(h))?
+        }
+        assert skipped(data)? == c.at
+    }
+}
