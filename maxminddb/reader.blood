@@ -1,6 +1,6 @@
 namespace maxminddb
 
-/// The number of address bits that the index of IPv4 lookups covers.
+/// The number of address bits that each lookup index covers.
 priv const INDEX_BITS: u64 = 10
 
 /// An open MaxMind DB file. It owns the file's bytes.
@@ -12,15 +12,16 @@ pub struct Reader {
     priv data_end: u64,
     /// The record where IPv4 lookups start, and its depth in the tree.
     priv ipv4_start: Descent,
-    /// Where the walk is after the first `INDEX_BITS` bits of an IPv4 address,
-    /// or earlier if it ends before that.
+    /// Where a walk is after the first `INDEX_BITS` bits of an address, or
+    /// earlier if it ends before that.
     priv ipv4_index: Vec<Descent>,
+    priv ipv6_index: Vec<Descent>,
 }
 
 /// A record that a walk through the search tree stopped at, and how many
 /// address bits led there.
 @derive(Copy)
-priv struct Descent { record: u64, depth: u64 }
+priv struct Descent { record: u32, depth: u32 }
 
 /// The network that an address is in, and its record if it has one. It borrows
 /// from the reader and has not decoded anything.
@@ -42,17 +43,15 @@ pub fn Reader.from_bytes(move data: Vec<u8>) -> Reader fails { Error } {
     let data_end = find_marker(data)?
     let metadata = read_metadata(data, data_end)?
     let data_start = layout(metadata, data_end)?
-    let ipv4_start = if metadata.ip_version == 6 {
-        descend(data, metadata, Descent { record: 0, depth: 0 }, 0, 0, 96)
-    } else {
-        Descent { record: 0, depth: 0 }
+    let root = Descent { record: 0, depth: 0 }
+    let ipv4_start = root
+    let ipv6_index: Vec<Descent> = []
+    if metadata.ip_version == 6 {
+        ipv4_start = descend(data, metadata, root, 0, 0, 96)
+        ipv6_index = index_below(data, metadata, 0)
     }
-    let ipv4_index: Vec<Descent> = Vec.with_capacity<Descent>(1 << INDEX_BITS)
-    for i in 0..1 << INDEX_BITS {
-        let from = Descent { record: ipv4_start.record, depth: 0 }
-        ipv4_index.push(descend(data, metadata, from, i << (64 - INDEX_BITS), 0, INDEX_BITS))
-    }
-    Reader { data, metadata, data_start, data_end, ipv4_start, ipv4_index }
+    let ipv4_index = index_below(data, metadata, ipv4_start.record)
+    Reader { data, metadata, data_start, data_end, ipv4_start, ipv4_index, ipv6_index }
 }
 
 pub fn Reader.metadata(r: Reader) -> view Metadata from { r } { r.metadata }
@@ -62,9 +61,8 @@ pub fn Reader.metadata(r: Reader) -> view Metadata from { r } { r.metadata }
 /// An IPv4 address in an IPv6 database gives an IPv4 network, unless the tree
 /// ends before its IPv4 part. That network is then IPv6 and starts at `::`.
 pub fn Reader.lookup(r: Reader, ip: std.sys.IpAddr) -> LookupResult from { r } fails { Error } {
-    let root = Descent { record: 0, depth: 0 }
-    let node_count = r.metadata.node_count.to_u64()
-    let found = root
+    let node_count = r.metadata.node_count
+    let found = r.ipv4_start
     let network = match ip {
         .V4(v4) => {
             let start = r.ipv4_start
@@ -83,7 +81,7 @@ pub fn Reader.lookup(r: Reader, ip: std.sys.IpAddr) -> LookupResult from { r } f
             let octets = v6.octets()
             let high = std.bytes.load_u64_be(octets, 0)
             let low = std.bytes.load_u64_be(octets, 8)
-            found = descend(r.data, r.metadata, root, high, low, 128)
+            found = descend(r.data, r.metadata, r.ipv6_index[high >> (64 - INDEX_BITS)], high, low, 128)
             network_containing(ip, found.depth.to_u8())
         },
     }
@@ -92,7 +90,7 @@ pub fn Reader.lookup(r: Reader, ip: std.sys.IpAddr) -> LookupResult from { r } f
     if found.record < node_count { fail unusable("the search tree is deeper than the address") }
     let offset: Option<u64> = .None
     if found.record > node_count {
-        let past = found.record - node_count
+        let past = (found.record - node_count).to_u64()
         if past < SEPARATOR_SIZE || past - SEPARATOR_SIZE >= section.len() {
             fail unusable("a search tree record leads outside the data section")
         }
@@ -131,20 +129,29 @@ pub fn LookupResult.decode_path<T: Record>(l: LookupResult, path: [PathElement])
     .Some(move value)
 }
 
+/// Walks the first `INDEX_BITS` bits of each address below the node `record`.
+priv fn index_below(data: [u8], m: Metadata, record: u32) -> Vec<Descent> {
+    let index: Vec<Descent> = Vec.with_capacity<Descent>(1 << INDEX_BITS)
+    for i in 0..1 << INDEX_BITS {
+        index.push(descend(data, m, Descent { record, depth: 0 }, i << (64 - INDEX_BITS), 0, INDEX_BITS))
+    }
+    index
+}
+
 /// Follows the address bits from `from.depth` to `to`. The bits start at the
 /// top of `high` and continue in `low`. Stops early at a record that is not a
 /// node.
 priv fn descend(data: [u8], m: Metadata, from: Descent, high: u64, low: u64, to: u64) -> Descent {
     let node_count = m.node_count.to_u64()
     let record_size = m.record_size
-    let record = from.record
-    let depth = from.depth
+    let record = from.record.to_u64()
+    let depth = from.depth.to_u64()
     while depth < to && record < node_count {
         let word = if depth < 64 { high } else { low }
         record = read_record(data, record_size, record, (word >> (63 - depth % 64)) & 1)
         depth += 1
     }
-    Descent { record, depth }
+    Descent { record: record.to_u32(), depth: depth.to_u32() }
 }
 
 /// Reads the left (0) or right (1) record of a node. Reads 4 bytes at once,

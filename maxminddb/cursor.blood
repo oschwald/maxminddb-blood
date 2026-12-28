@@ -47,7 +47,6 @@ priv enum Kind {
 @derive(Copy, Eq, Show)
 priv struct Header { word: u64 }
 
-/// Only called with constant kinds, so the match has no cost.
 @inline(always)
 priv fn new_header(kind: Kind, size: u64) -> Header { Header { word: (size << 8) | kind_number(kind).to_u64() } }
 
@@ -162,17 +161,19 @@ priv fn pointer_target(data: [u8], mut c: Cursor, h: Header) -> u64 fails { Erro
     target
 }
 
+@inline(always)
 priv fn pointer_value(data: [u8], mut c: Cursor, h: Header) -> u64 fails { Error } {
     let extra = size_of(h) >> 3
-    let high = size_of(h) & 7
+    let low = read_big_endian(data, mut c, extra + 1)?
+    // The 4-byte form does not use the high bits.
+    if extra == 3 { return low }
+    let value = ((size_of(h) & 7) << (8 * extra + 8)) | low
     if extra == 0 {
-        (high << 8) | read_big_endian(data, mut c, 1)?
+        value
     } else if extra == 1 {
-        ((high << 16) | read_big_endian(data, mut c, 2)?) + 2048
-    } else if extra == 2 {
-        ((high << 24) | read_big_endian(data, mut c, 3)?) + 526336
+        value + 2048
     } else {
-        read_big_endian(data, mut c, 4)?
+        value + 526336
     }
 }
 
@@ -182,6 +183,7 @@ priv fn read_uint(data: [u8], mut c: Cursor, h: Header) -> u64 fails { Error } {
 }
 
 /// `size` must be at most 8.
+@inline(always)
 priv fn read_big_endian(data: [u8], mut c: Cursor, size: u64) -> u64 fails { Error } {
     if size == 0 { return 0 }
     let from = c.at
@@ -323,6 +325,7 @@ priv fn kind_from(n: u16) -> Option<Kind> {
     }
 }
 
+@inline(always)
 priv fn kind_number(k: Kind) -> u8 {
     match k {
         .Pointer => 1,
