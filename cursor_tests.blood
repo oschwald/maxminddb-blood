@@ -1,0 +1,177 @@
+namespace maxminddb
+
+priv fn header_of(data: [u8]) -> Header fails { Error } {
+    let c = cursor_at(0, 0)
+    read_header(data, mut c)?
+}
+
+priv fn pointer_of(data: [u8]) -> u64 fails { Error } {
+    let c = cursor_at(0, 0)
+    let h = read_header(data, mut c)?
+    pointer_value(data, mut c, h)?
+}
+
+/// Skips the first value and returns the position after it.
+priv fn skipped(data: [u8]) -> u64 fails { Error } {
+    let c = cursor_at(0, 0)
+    skip_value(data, mut c)?
+    c.at
+}
+
+/// The message of an `InvalidDatabase` error, or text that no message contains.
+priv fn invalid_message(r: Result<u64, Error>) -> str {
+    match r {
+        .Ok(v) => "no error, got $v",
+        .Err(e) => match e {
+            .InvalidDatabase { message, .. } => message.clone(),
+            _ => "other error: ${e.text()}",
+        },
+    }
+}
+
+priv fn nested_arrays(n: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _ in 0..n {
+        out.push(0x01)
+        out.push(0x04)
+    }
+    out.push(0x00)
+    out.push(0x04)
+    out
+}
+
+test "control byte holds type and size" {
+    let data: Vec<u8> = [0xA1, 0x64]
+    let c = cursor_at(0, 0)
+    let h = read_header(data, mut c)?
+    assert h == Header { kind: .Uint16, size: 1 }
+    assert read_uint(data, mut c, h)? == 100
+    assert c.at == 2
+}
+
+test "extended type byte" {
+    let data: Vec<u8> = [0x04, 0x01, 0xF0, 0x00, 0x00, 0x00]
+    assert header_of(data)? == Header { kind: .Int32, size: 4 }
+}
+
+test "size bytes extend the size" {
+    // Text that is as long as its header says, so that only the size is under test.
+    let one: Vec<u8> = [0x5D, 0x01]
+    let two: Vec<u8> = [0x5E, 0x00, 0x01]
+    let three: Vec<u8> = [0x5F, 0x00, 0x00, 0x01]
+    assert header_of(one)? == Header { kind: .Text, size: 30 }
+    assert header_of(two)? == Header { kind: .Text, size: 286 }
+    assert header_of(three)? == Header { kind: .Text, size: 65822 }
+}
+
+test "pointer sizes" {
+    let one: Vec<u8> = [0x21, 0x02]
+    let two: Vec<u8> = [0x29, 0x02, 0x03]
+    let three: Vec<u8> = [0x31, 0x02, 0x03, 0x04]
+    let four: Vec<u8> = [0x38, 0x01, 0x02, 0x03, 0x04]
+    assert pointer_of(one)? == 258
+    assert pointer_of(two)? == 68099
+    assert pointer_of(three)? == 17435396
+    assert pointer_of(four)? == 16909060
+}
+
+test "extended type 0 is refused" {
+    let data: Vec<u8> = [0x01, 0x00]
+    assert invalid_message(try skipped(data)).contains("invalid extended type byte 0")
+}
+
+test "undefined types are refused" {
+    // Extended bytes 5 and 6 are the deprecated types 12 and 13.
+    let undefined: Vec<u64> = [5, 6, 9, 255]
+    for extended in undefined {
+        let data: Vec<u8> = [0x01, extended.to_u8()]
+        assert invalid_message(try skipped(data)).contains("unknown data type: ${extended + 7}")
+    }
+}
+
+test "truncated header is refused" {
+    let empty: Vec<u8> = []
+    let one: Vec<u8> = [0x5D]
+    let two: Vec<u8> = [0x5E, 0x00]
+    assert invalid_message(try skipped(empty)).contains("end of the data")
+    assert invalid_message(try skipped(one)).contains("end of the data")
+    assert invalid_message(try skipped(two)).contains("end of the data")
+}
+
+test "truncated payload is refused" {
+    let data: Vec<u8> = [0x42, 0x61]
+    assert invalid_message(try skipped(data)).contains("end of the data")
+}
+
+test "oversized integer is refused" {
+    let data: Vec<u8> = [0xA3, 0x00, 0x00, 0x01]
+    assert invalid_message(try skipped(data)).contains("uint16 of size 3")
+}
+
+test "float sizes are exact" {
+    let double: Vec<u8> = [0x64, 0, 0, 0, 0]
+    let float: Vec<u8> = [0x03, 0x08, 0, 0, 0]
+    assert invalid_message(try skipped(double)).contains("double of size 4")
+    assert invalid_message(try skipped(float)).contains("float of size 3")
+}
+
+test "boolean size 2 is refused" {
+    let data: Vec<u8> = [0x02, 0x07]
+    assert invalid_message(try skipped(data)).contains("boolean of size 2")
+}
+
+test "skip moves past each value" {
+    let data: Vec<u8> = [0xE1, 0x41, 0x61, 0x01, 0x04, 0xA1, 0x05, 0xA1, 0x07]
+    assert skipped(data)? == 7
+}
+
+test "skip does not follow a pointer" {
+    let data: Vec<u8> = [0x38, 0xFF, 0xFF, 0xFF, 0xFF]
+    assert skipped(data)? == 5
+}
+
+test "skip stops at 128 levels" {
+    assert skipped(nested_arrays(127))? == 256
+    assert invalid_message(try skipped(nested_arrays(128))).contains("exceeded maximum data structure depth")
+}
+
+test "skip charges the children of a container" {
+    // An array of 16,843,036 elements, which is over the limit of 65,536.
+    let data: Vec<u8> = [0x1F, 0x04, 0xFF, 0xFF, 0xFF]
+    let limited = try { skipped(data)?; false } catch { Error.ResourceLimit { .. } => true, _ => ? }
+    assert limited
+}
+
+test "error offset counts from the file" {
+    let data: Vec<u8> = [0x01, 0x00]
+    let c = cursor_at(0, 22)
+    let offset = try { skip_value(data, mut c)?; 0 } catch {
+        Error.InvalidDatabase { offset, .. } => offset ?? 0,
+        _ => ?,
+    }
+    assert offset >= 22
+}
+
+test "keys follow one pointer" {
+    let data: Vec<u8> = [0x20, 0x03, 0xA0, 0x42, 0x69, 0x70]
+    let c = cursor_at(0, 0)
+    let key = read_key(data, mut c)?
+    assert std.bytes.eq(key, "ip")
+    assert c.at == 2
+}
+
+test "key of another type is refused" {
+    let data: Vec<u8> = [0xA1, 0x01]
+    let c = cursor_at(0, 0)
+    let message = try { let _ = read_key(data, mut c)?; "no error" } catch {
+        Error.InvalidDatabase { message, .. } => message,
+        _ => ?,
+    }
+    assert message == "expected string map key, got type 5"
+}
+
+test "error text has the message, offset and path" {
+    let e = Error.Decoding { message: "expected str", offset: .Some(9), path: .Some("/a") }
+    assert e.text() == "expected str (offset 9, path /a)"
+    assert Error.InvalidInput { message: "bad" }.text() == "bad"
+}
