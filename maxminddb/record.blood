@@ -204,7 +204,19 @@ pub fn begin_map(data: [u8], mut c: Cursor, mut back: u64) -> u64 fails { Error 
     size_of(h)
 }
 
-/// Whether another entry follows. After the last one, moves past the map.
+/// Enters an array and returns the number of its elements. Pass `back` to
+/// `next_entry`.
+///
+/// Support for derived code. Do not call this function.
+pub fn begin_array(data: [u8], mut c: Cursor, mut back: u64) -> u64 fails { Error } {
+    let h = open_value(data, mut c, mut back)?
+    expect(c, h, .Array, "array")?
+    enter_container(mut c, h)?
+    size_of(h)
+}
+
+/// Whether another entry or element follows. After the last one, moves past
+/// the map or array.
 ///
 /// Support for derived code. Do not call this function.
 @inline(always)

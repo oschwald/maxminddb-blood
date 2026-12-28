@@ -1,0 +1,88 @@
+namespace maxminddb
+
+@derive(maxminddb.RecordView)
+priv struct Part { name: Text, n: u32 }
+
+@derive(maxminddb.RecordView)
+priv struct Whole {
+    one: Part,
+    @maxminddb.RecordView(rename: "l") list: Vec<Part>,
+    texts: Option<Vec<Text>>,
+    none: Option<Text>,
+    owned: Vec<u32> = [],
+}
+
+test "a view borrows its text" {
+    // {"one": {"name": "ab", "n": 1}, "l": [{"n": 2, "name": "c"}], "texts": ["d", "e"], "owned": [3]}
+    let data: Vec<u8> = [
+        0xE4,
+        0x43, 'o', 'n', 'e', 0xE2, 0x44, 'n', 'a', 'm', 'e', 0x42, 'a', 'b', 0x41, 'n', 0xC1, 1,
+        0x41, 'l', 0x01, 0x04, 0xE2, 0x41, 'n', 0xC1, 2, 0x44, 'n', 'a', 'm', 'e', 0x41, 'c',
+        0x45, 't', 'e', 'x', 't', 's', 0x02, 0x04, 0x41, 'd', 0x41, 'e',
+        0x45, 'o', 'w', 'n', 'e', 'd', 0x01, 0x04, 0xC1, 3,
+    ]
+    let c = cursor_at(0, 0)
+    let v = view_of<Whole>(data, mut c)?
+    assert v.one.name.is("ab") && v.one.n == 1
+    assert v.list.len() == 1 && v.list[0].name.is("c") && v.list[0].n == 2
+    assert v.texts is .Some(texts) && texts.len() == 2 && texts[1].to_str() == "e"
+    assert v.none is .None
+    assert v.owned == [3]
+    assert c.at == data.len() && c.depth == 0
+}
+
+test "a view checks its text" {
+    let data: Vec<u8> = [0x20, 0x02, 0x41, 0xFF]
+    let c = cursor_at(0, 0)
+    let refused = try { let _ = view_of<Text>(data, mut c)?; false } catch {
+        Error.InvalidDatabase { offset: .Some(4), .. } => true,
+        _ => ?,
+    }
+    assert refused
+}
+
+priv fn view_of<T: RecordView>(data: [u8], mut c: Cursor) -> T from { data } fails { Error } {
+    T.decode_view(data, mut c)?
+}
+
+test "city view reads names and codes" {
+    provide { std.sys.Host } {
+        let reader = open_test("GeoIP2-City-Test")?
+        let result = reader.lookup(address("89.160.20.128")?)?
+        let view = result.decode_view<maxminddb.geoip2.view.City>()?
+        let .Some(owned) = result.decode<maxminddb.geoip2.City>()? else { return }
+        assert view.city.names.english is .Some(name) && name.to_str() == (owned.city.names.english ?? "none")
+        assert view.country.iso_code is .Some(code) && code.is("SE")
+        assert view.subdivisions.len() == owned.subdivisions.len() && view.subdivisions.len() > 0
+        assert view.location.latitude == owned.location.latitude
+    }
+}
+
+test "a view of a network without a record fails" {
+    provide { std.sys.Host } {
+        let reader = open_test("GeoIP2-City-Test")?
+        let result = reader.lookup(address("10.0.0.1")?)?
+        assert !result.has_data()
+        let refused = try { let _ = result.decode_view<maxminddb.geoip2.view.City>()?; false } catch {
+            Error.InvalidInput { .. } => true,
+            _ => ?,
+        }
+        assert refused
+    }
+}
+
+test "a view refuses another type" {
+    // {"a": 1} and {"l": "xy"}
+    let number: Vec<u8> = [0xE1, 0x41, 'a', 0xC1, 1]
+    let c = cursor_at(0, 0)
+    assert try { let _ = view_of<OneText>(number, mut c)?; "" } catch { e => e.text() }.contains("Text")
+    let text: Vec<u8> = [0xE1, 0x41, 'l', 0x42, 0x41, 'y']
+    c = cursor_at(0, 0)
+    assert try { let _ = view_of<OneList>(text, mut c)?; "" } catch { e => e.text() }.contains("array")
+}
+
+@derive(maxminddb.RecordView)
+priv struct OneText { a: Text }
+
+@derive(maxminddb.RecordView)
+priv struct OneList { l: Vec<Text> }

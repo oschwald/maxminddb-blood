@@ -115,6 +115,17 @@ pub fn LookupResult.decode<T: Record>(l: LookupResult) -> Option<T> from {} fail
     .Some(decode_at<T>(l.section, at, l.base)?)
 }
 
+/// Decodes the record without copying its text. The result borrows from the
+/// reader and from `l`. Fails if the network has no record, so check
+/// `has_data` first: Blood cannot put a borrowed `T` in an `Option`.
+pub fn LookupResult.decode_view<T: RecordView>(l: LookupResult) -> T from { l } fails { Error } {
+    let .Some(at) = l.offset else {
+        fail Error.InvalidInput { message: "the network has no record" }
+    }
+    let c = cursor_at(at, l.base)
+    T.decode_view(l.section, mut c)?
+}
+
 /// Decodes one value inside the record, without the values around it. Gives
 /// `.None` if the network has no record or the record does not have the path.
 /// An empty path selects the whole record.

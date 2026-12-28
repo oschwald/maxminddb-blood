@@ -1,0 +1,51 @@
+namespace maxminddb
+
+/// A type that can be decoded without copying its text from the database.
+///
+/// Derive it for structs that have `Text` fields, or fields of other types that
+/// derive it. The compiler does not let such a value outlive the reader or the
+/// lookup result. A field that borrows can also be in an `Option` or a `Vec`.
+/// Any other field needs a type that is a `Record`.
+@deriver(
+    maxminddb.derive_record_view,
+    attrs: maxminddb.Attrs,
+    uses: [
+        maxminddb.Record,
+        maxminddb.begin_array,
+        maxminddb.begin_map,
+        maxminddb.next_entry,
+        maxminddb.read_key,
+        maxminddb.key_is,
+        maxminddb.skip_value,
+        maxminddb.missing_field,
+        maxminddb.duplicate_field,
+        std.Option,
+    ],
+)
+pub trait RecordView {
+    fn decode_view(data: [u8], mut c: Cursor) -> Self from { data } fails { Error }
+}
+
+/// Text in the database, checked to be UTF-8. Blood cannot view bytes as a
+/// `str`, so use `is` to compare and `to_str` to copy.
+@derive(Copy)
+pub struct Text { priv bytes: [u8] }
+
+pub fn Text.bytes(t: Text) -> [u8] from { t } { t.bytes }
+
+pub fn Text.is(t: Text, s: str) -> bool { std.bytes.eq(t.bytes, s) }
+
+pub fn Text.to_str(t: Text) -> str from {} { std.text.from_utf8_lossy(t.bytes) }
+
+impl RecordView for Text {
+    fn decode_view(data: [u8], mut c: Cursor) -> Text fails { Error } {
+        let back: u64 = 0
+        let h = open_value(data, mut c, mut back)?
+        expect(c, h, .Text, "Text")?
+        let bytes = read_payload(data, mut c, h)?
+        let end = c.at
+        close_value(mut c, back)
+        std.bytes.validate_utf8(bytes) catch { std.Malformed { .. } => fail invalid_text(c, end) }
+        Text { bytes }
+    }
+}

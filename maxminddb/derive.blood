@@ -8,12 +8,22 @@ namespace maxminddb
 ///
 /// Support for `@derive(maxminddb.Record)`. Do not call this function.
 pub fn derive_record(s: std.meta.Schema) -> std.meta.DerivePlan {
-    try { build_record(s)? } catch {
+    try { build_record(s, false)? } catch {
         std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason },
     }
 }
 
-priv fn build_record(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+/// Writes `RecordView.decode_view`, which differs only in how it reads fields
+/// that borrow.
+///
+/// Support for `@derive(maxminddb.RecordView)`. Do not call this function.
+pub fn derive_record_view(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try { build_record(s, true)? } catch {
+        std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason },
+    }
+}
+
+priv fn build_record(s: std.meta.Schema, views: bool) -> std.meta.DerivePlan fails { std.meta.Refused } {
     let fields = named_fields(s)?
     let keys = field_keys(fields)?
 
@@ -49,12 +59,11 @@ priv fn build_record(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
         let none = std.meta.enum_unit(mut b, option, "None")
         steps.push(.Let { name: local_name, ty: local_ty, value: none })
 
-        let args: Vec<std.meta.CallArg> = [std.meta.read_arg(data), std.meta.inout_arg(c)]
-        let read = std.meta.trait_call_typed(mut b, s.trait_def, "decode", [ty], args)
+        let read = if views { read_view(s, mut b, f, data, c)? } else { read_with(mut b, s.trait_def, "decode", ty, data, c) }
         read_entry = quote {
             if $key_is($key, $name) {
                 if $local is $option.Some { .. } { $duplicate_field($c, $name)? }
-                $local = $option.Some { value: $read? }
+                $local = $option.Some { value: $read }
             } else {
                 $read_entry
             }
@@ -95,7 +104,69 @@ priv fn build_record(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
     steps.push(.Let { name: "r_result", ty: self_ty, value: quote { $target { ..$required } } })
     for step in stored { steps.push(step.clone()) }
     let body = std.meta.seq(mut b, steps, result)
-    std.meta.emit(b, [std.meta.ImplFn { name: "decode", overflow: .Default, body }])
+    std.meta.emit(b, [std.meta.ImplFn { name: if views { "decode_view" } else { "decode" }, overflow: .Default, body }])
+}
+
+/// Reads a field of a `RecordView`. The compiler does not let generic code put
+/// a value that can borrow into an `Option` or `Vec`, so this writes that code
+/// for each field.
+priv fn read_view(
+    s: std.meta.Schema,
+    mut b: std.meta.Builder,
+    f: std.meta.Field,
+    data: std.meta.Expr,
+    c: std.meta.Expr,
+) -> std.meta.Expr fails { std.meta.Refused } {
+    let inner = std.meta.instance_item(s, f.ty, "std.Option") ?? f.ty
+    let leaf = std.meta.instance_item(s, inner, "std.Vec") ?? inner
+    if !std.meta.has_impl(s, leaf) {
+        let record = std.meta.declared_use(s, "maxminddb.Record")?
+        return read_with(mut b, record, "decode", f.ty, data, c)
+    }
+    if std.meta.instance_item(s, f.ty, "std.Option") is .Some(item) {
+        let option = std.meta.declared_use(s, "std.Option")?
+        let value = read_view_items(s, mut b, item, data, c)?
+        return quote { $option.Some { value: $value } }
+    }
+    read_view_items(s, mut b, f.ty, data, c)?
+}
+
+priv fn read_view_items(
+    s: std.meta.Schema,
+    mut b: std.meta.Builder,
+    ty: std.meta.Ty,
+    data: std.meta.Expr,
+    c: std.meta.Expr,
+) -> std.meta.Expr fails { std.meta.Refused } {
+    let .Some(item) = std.meta.instance_item(s, ty, "std.Vec") else {
+        return read_with(mut b, s.trait_def, "decode_view", ty, data, c)
+    }
+    let begin_array = std.meta.declared_use(s, "maxminddb.begin_array")?
+    let next_entry = std.meta.declared_use(s, "maxminddb.next_entry")?
+    let value = read_with(mut b, s.trait_def, "decode_view", item, data, c)
+    quote {
+        {
+            let r_items: $(ty) = []
+            let r_items_back: u64 = 0u64
+            let r_items_left: u64 = $begin_array($data, mut $c, mut r_items_back)?
+            while $next_entry(mut r_items_left, r_items_back, mut $c) { std.Vec.push(mut r_items, $value) }
+            move r_items
+        }
+    }
+}
+
+/// `ty.name(data, mut c)?` for a function of the trait.
+priv fn read_with(
+    mut b: std.meta.Builder,
+    trait_def: std.meta.Def,
+    name: str,
+    ty: std.meta.Ty,
+    data: std.meta.Expr,
+    c: std.meta.Expr,
+) -> std.meta.Expr {
+    let args: Vec<std.meta.CallArg> = [std.meta.read_arg(data), std.meta.inout_arg(c)]
+    let call = std.meta.trait_call_typed(mut b, trait_def, name, [ty], args)
+    quote { $call? }
 }
 
 priv fn named_fields(s: std.meta.Schema) -> Vec<std.meta.Field> fails { std.meta.Refused } {

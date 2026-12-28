@@ -84,10 +84,36 @@ A field can have one of these types:
 - `Vec<T>` or `std.BTreeMap<str, T>`
 - another record
 
+### Borrowed records
+
+`decode_view` leaves the text in the database instead of copying it. It takes a
+type that derives `RecordView`, such as `maxminddb.geoip2.view.City`. The
+compiler refuses code that keeps the record longer than the reader.
+
+```blood
+@derive(maxminddb.RecordView)
+struct CountryView {
+    iso_code: Option<maxminddb.Text>,
+    geoname_id: Option<u32>,
+}
+
+if result.has_data() {
+    let city = result.decode_view<maxminddb.geoip2.view.City>()?
+    if city.country.iso_code is .Some(code) {
+        let in_sweden = code.is("SE")
+        let owned = code.to_str()
+    }
+}
+```
+
+`decode_view` fails if the database has no record for the address, so check
+`has_data` first. For a `City` record it is not faster than `decode`, because
+Blood stores strings of up to 23 bytes without allocating.
+
 ### Limits
 
 These limits keep a corrupt database from using too much time or memory. Each
-call to `decode` or `decode_path` can read up to:
+call to `decode`, `decode_view` or `decode_path` can read up to:
 
 - 65,536 values
 - 2 MiB of strings and bytes
@@ -99,7 +125,7 @@ the first 32 bytes of each key in a struct, do not count toward the 2 MiB.
 
 ### Differences from maxminddb-rust
 
-- Records own their strings. They do not borrow from the database.
+- Text in a borrowed record is a `maxminddb.Text`, not a `str`.
 - `Reader.open` reads the whole file into memory. Memory mapping is not
   available yet.
 - Iterating over networks and verifying a database are not available yet.

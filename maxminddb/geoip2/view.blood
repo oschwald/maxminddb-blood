@@ -1,0 +1,60 @@
+/// Record types that borrow their text from the database. Pass one to
+/// `LookupResult.decode_view`.
+namespace maxminddb.geoip2.view
+
+/// Names in each available language.
+///
+/// A field is `.None` if the record has no name in that language. Use `??` to
+/// choose a fallback.
+@derive(maxminddb.RecordView)
+pub struct Names {
+    /// German name (de)
+    @maxminddb.RecordView(rename: "de")
+    pub german: Option<maxminddb.Text> = .None,
+    /// English name (en)
+    @maxminddb.RecordView(rename: "en")
+    pub english: Option<maxminddb.Text> = .None,
+    /// Spanish name (es)
+    @maxminddb.RecordView(rename: "es")
+    pub spanish: Option<maxminddb.Text> = .None,
+    /// French name (fr)
+    @maxminddb.RecordView(rename: "fr")
+    pub french: Option<maxminddb.Text> = .None,
+    /// Japanese name (ja)
+    @maxminddb.RecordView(rename: "ja")
+    pub japanese: Option<maxminddb.Text> = .None,
+    /// Brazilian Portuguese name (pt-BR)
+    @maxminddb.RecordView(rename: "pt-BR")
+    pub brazilian_portuguese: Option<maxminddb.Text> = .None,
+    /// Russian name (ru)
+    @maxminddb.RecordView(rename: "ru")
+    pub russian: Option<maxminddb.Text> = .None,
+    /// Simplified Chinese name (zh-CN)
+    @maxminddb.RecordView(rename: "zh-CN")
+    pub simplified_chinese: Option<maxminddb.Text> = .None,
+}
+
+/// A GeoIP2 or GeoLite2 City record, including country, subdivisions,
+/// postal code, and approximate coordinates.
+@derive(maxminddb.RecordView)
+pub struct City {
+    /// City data for the IP address.
+    pub city: maxminddb.geoip2.view.parts.City = maxminddb.geoip2.view.parts.City {},
+    /// Continent data for the IP address.
+    pub continent: maxminddb.geoip2.view.parts.Continent = maxminddb.geoip2.view.parts.Continent {},
+    /// Country where MaxMind believes the IP is located.
+    pub country: maxminddb.geoip2.view.parts.Country = maxminddb.geoip2.view.parts.Country {},
+    /// Location data including coordinates and time zone.
+    pub location: maxminddb.geoip2.view.parts.Location = maxminddb.geoip2.view.parts.Location {},
+    /// Postal code data for the IP address.
+    pub postal: maxminddb.geoip2.view.parts.Postal = maxminddb.geoip2.view.parts.Postal {},
+    /// Country where the ISP has registered the IP block.
+    pub registered_country: maxminddb.geoip2.view.parts.Country = maxminddb.geoip2.view.parts.Country {},
+    /// Country represented by users of this IP (for example, military base or embassy).
+    pub represented_country: maxminddb.geoip2.view.parts.RepresentedCountry = maxminddb.geoip2.view.parts.RepresentedCountry {},
+    /// Subdivisions (states, provinces, etc.) ordered from largest to smallest.
+    /// For example, Oxford, UK would have England first, then Oxfordshire.
+    pub subdivisions: Vec<maxminddb.geoip2.view.parts.Subdivision> = [],
+    /// Network traits for the IP address.
+    pub traits: maxminddb.geoip2.country.Traits = maxminddb.geoip2.country.Traits {},
+}

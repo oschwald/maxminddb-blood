@@ -1,0 +1,94 @@
+/// Parts of `maxminddb.geoip2.view.City`.
+namespace maxminddb.geoip2.view.parts
+
+/// City data for an IP address.
+@derive(maxminddb.RecordView)
+pub struct City {
+    /// GeoNames ID for the city.
+    pub geoname_id: Option<u32> = .None,
+    /// Localized city names.
+    pub names: maxminddb.geoip2.view.Names = maxminddb.geoip2.view.Names {},
+}
+
+/// Continent data for an IP address.
+@derive(maxminddb.RecordView)
+pub struct Continent {
+    /// Two-character continent code (for example, "NA" for North America, "EU" for Europe).
+    pub code: Option<maxminddb.Text> = .None,
+    /// GeoNames ID for the continent.
+    pub geoname_id: Option<u32> = .None,
+    /// Localized continent names.
+    pub names: maxminddb.geoip2.view.Names = maxminddb.geoip2.view.Names {},
+}
+
+/// Country data for an IP address.
+@derive(maxminddb.RecordView)
+pub struct Country {
+    /// GeoNames ID for the country.
+    pub geoname_id: Option<u32> = .None,
+    /// True if the country is a member state of the European Union.
+    pub is_in_european_union: Option<bool> = .None,
+    /// Two-character ISO 3166-1 alpha-2 country code.
+    /// See <https://en.wikipedia.org/wiki/ISO_3166-1_alpha-2>.
+    pub iso_code: Option<maxminddb.Text> = .None,
+    /// Localized country names.
+    pub names: maxminddb.geoip2.view.Names = maxminddb.geoip2.view.Names {},
+}
+
+/// Location data for an IP address.
+@derive(maxminddb.RecordView)
+pub struct Location {
+    /// Accuracy radius in kilometers around the reported coordinates.
+    /// MaxMind has 67% confidence that the device is within this radius.
+    pub accuracy_radius: Option<u16> = .None,
+    /// Approximate latitude of the location. This value is not precise and
+    /// should not be used to identify a particular address or household.
+    pub latitude: Option<f64> = .None,
+    /// Approximate longitude of the location. This value is not precise and
+    /// should not be used to identify a particular address or household.
+    pub longitude: Option<f64> = .None,
+    /// Metro code for the location, used for targeting advertisements.
+    ///
+    /// **Deprecated:** Metro codes are no longer maintained and should not be used.
+    pub metro_code: Option<u16> = .None,
+    /// Time zone associated with the location, as specified by the
+    /// IANA Time Zone Database (for example, "America/New_York").
+    pub time_zone: Option<maxminddb.Text> = .None,
+}
+
+/// Postal data for an IP address.
+@derive(maxminddb.RecordView)
+pub struct Postal {
+    /// Postal code for the location. Not available for all countries.
+    /// In some countries, this will only contain part of the postal code.
+    pub code: Option<maxminddb.Text> = .None,
+}
+
+/// The country represented by an entity such as an embassy or military base.
+@derive(maxminddb.RecordView)
+pub struct RepresentedCountry {
+    /// GeoNames ID for the represented country.
+    pub geoname_id: Option<u32> = .None,
+    /// True if the represented country is a member state of the European Union.
+    pub is_in_european_union: Option<bool> = .None,
+    /// Two-character ISO 3166-1 alpha-2 country code.
+    /// See <https://en.wikipedia.org/wiki/ISO_3166-1_alpha-2>.
+    pub iso_code: Option<maxminddb.Text> = .None,
+    /// Localized country names.
+    pub names: maxminddb.geoip2.view.Names = maxminddb.geoip2.view.Names {},
+    /// Type of entity representing the country (for example, "military").
+    @maxminddb.RecordView(rename: "type")
+    pub representation_type: Option<maxminddb.Text> = .None,
+}
+
+/// Subdivision (state, province, etc.) data for an IP address.
+@derive(maxminddb.RecordView)
+pub struct Subdivision {
+    /// GeoNames ID for the subdivision.
+    pub geoname_id: Option<u32> = .None,
+    /// ISO 3166-2 subdivision code (up to 3 characters).
+    /// See <https://en.wikipedia.org/wiki/ISO_3166-2>.
+    pub iso_code: Option<maxminddb.Text> = .None,
+    /// Localized subdivision names.
+    pub names: maxminddb.geoip2.view.Names = maxminddb.geoip2.view.Names {},
+}
