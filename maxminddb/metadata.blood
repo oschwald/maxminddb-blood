@@ -83,8 +83,9 @@ priv fn decode_metadata(data: [u8], mut c: Cursor) -> Metadata fails { Error } {
     let record_size: Option<u64> = .None
 
     let unknown: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
-    let entries = begin_map(data, mut c)?
-    while next_entry(mut entries, mut c) {
+    let back: u64 = 0
+    let left = begin_map(data, mut c, mut back)?
+    while next_entry(mut left, back, mut c) {
         let key = read_key(data, mut c)?
         if key_is(key, "binary_format_major_version") {
             set_once(mut major, exact_uint(data, mut c, .Uint16, key)?, c, key)?
@@ -126,8 +127,9 @@ priv fn decode_metadata(data: [u8], mut c: Cursor) -> Metadata fails { Error } {
 
 priv fn decode_description(data: [u8], mut c: Cursor) -> std.BTreeMap<str, str> fails { Error } {
     let out: std.BTreeMap<str, str> = std.BTreeMap.new()
-    let entries = begin_map(data, mut c)?
-    while next_entry(mut entries, mut c) {
+    let back: u64 = 0
+    let left = begin_map(data, mut c, mut back)?
+    while next_entry(mut left, back, mut c) {
         let language = to_text(c, read_charged_key(data, mut c)?)?
         if out.contains(language) { fail mismatch(c, "duplicate metadata key `$language`") }
         let text = decode_value<str>(data, mut c)?
@@ -137,13 +139,14 @@ priv fn decode_description(data: [u8], mut c: Cursor) -> std.BTreeMap<str, str> 
 }
 
 priv fn exact_uint(data: [u8], mut c: Cursor, kind: Kind, key: [u8]) -> u64 fails { Error } {
-    let o = open_value(data, mut c)?
-    if o.header.kind != kind {
+    let back: u64 = 0
+    let h = open_value(data, mut c, mut back)?
+    if !is_kind(h, kind) {
         let name = std.text.from_utf8_lossy(key)
-        fail mismatch(c, "metadata key `$name`: expected ${kind_name(kind)}, got ${kind_name(o.header.kind)}")
+        fail mismatch(c, "metadata key `$name`: expected ${kind_name(kind)}, got ${header_name(h)}")
     }
-    let v = read_uint(data, mut c, o.header)?
-    close_value(mut c, o)
+    let v = read_uint(data, mut c, h)?
+    close_value(mut c, back)
     v
 }
 
@@ -166,8 +169,9 @@ priv fn required<T>(c: Cursor, move slot: Option<T>, name: str) -> T fails { Err
 /// Looks only for the major version. A value of an undefined type is taken to
 /// be as long as its size.
 priv fn find_major_version(data: [u8], mut c: Cursor) -> Option<u64> fails { Error } {
-    let entries = begin_map(data, mut c)?
-    while next_entry(mut entries, mut c) {
+    let back: u64 = 0
+    let left = begin_map(data, mut c, mut back)?
+    while next_entry(mut left, back, mut c) {
         let key = read_key(data, mut c)?
         if key_is(key, "binary_format_major_version") { return .Some(exact_uint(data, mut c, .Uint16, key)?) }
         let start = c.at

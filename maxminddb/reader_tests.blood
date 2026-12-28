@@ -99,3 +99,24 @@ test "28-bit records use the high bits of the middle byte" {
     assert read_record(nodes, 28, 1, 0) == 0xA010203
     assert read_record(nodes, 28, 1, 1) == 0xB040506
 }
+
+test "indexes agree with walks from the root" {
+    provide { std.sys.Host } {
+        for name in ["GeoIP2-City-Test", "MaxMind-DB-test-ipv4-24", "MaxMind-DB-no-ipv4-search-tree", "MaxMind-DB-test-mixed-32"] {
+            let r = open_test(name)?
+            assert index_is_right(r, r.ipv4_index, r.ipv4_start.record)
+            if r.metadata.ip_version == 6 { assert index_is_right(r, r.ipv6_index, 0) }
+        }
+    }
+}
+
+priv fn index_is_right(r: Reader, index: Vec<Descent>, start: u32) -> bool {
+    for i in 0..1 << INDEX_BITS {
+        // All bits below the index are set, so walks go on.
+        let word = (i << (64 - INDEX_BITS)) | (std.u64.MAX >> INDEX_BITS)
+        let whole = descend(r.data, r.metadata, Descent { record: start, depth: 0 }, word, 0, 32)
+        let indexed = descend(r.data, r.metadata, index[i], word, 0, 32)
+        if whole.record != indexed.record || whole.depth != indexed.depth { return false }
+    }
+    true
+}

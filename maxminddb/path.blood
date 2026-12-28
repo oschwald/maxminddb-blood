@@ -16,12 +16,13 @@ pub enum PathElement {
 ///
 /// The cursor does not return to the outer value, so its levels stay counted.
 priv fn enter_element(data: [u8], mut c: Cursor, element: PathElement) -> bool fails { Error } {
-    let o = open_value(data, mut c)?
-    let size = o.header.size
+    let back: u64 = 0
+    let h = open_value(data, mut c, mut back)?
+    let size = size_of(h)
     match element {
         .Key(key) => {
-            expect(c, o, .Map, "map")?
-            enter_container(mut c, o.header)?
+            expect(c, h, .Map, "map")?
+            enter_container(mut c, h)?
             for _ in 0..size {
                 if key_is(read_charged_key(data, mut c)?, key) { return true }
                 skip_value(data, mut c)?
@@ -29,8 +30,8 @@ priv fn enter_element(data: [u8], mut c: Cursor, element: PathElement) -> bool f
             false
         },
         .Index(n) | .IndexFromEnd(n) => {
-            expect(c, o, .Array, "array")?
-            enter_container(mut c, o.header)?
+            expect(c, h, .Array, "array")?
+            enter_container(mut c, h)?
             if n >= size { return false }
             let before = if element is .Index(_) { n } else { size - 1 - n }
             for _ in 0..before { skip_value(data, mut c)? }

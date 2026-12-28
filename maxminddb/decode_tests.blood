@@ -35,18 +35,19 @@ priv struct Tree { leaves: u64 }
 impl Record for Tree {
     fn decode(data: [u8], mut c: Cursor) -> Tree fails { Error } {
         let start = c.at
-        let o = open_value(data, mut c)?
-        if o.header.kind != .Array {
-            close_value(mut c, o)
+        let back: u64 = 0
+        let h = open_value(data, mut c, mut back)?
+        if !is_kind(h, .Array) {
+            close_value(mut c, back)
             c.at = start
             skip_value(data, mut c)?
             return Tree { leaves: 1 }
         }
-        enter_container(mut c, o.header)?
+        enter_container(mut c, h)?
         let leaves: u64 = 0
-        for _ in 0..o.header.size { leaves += decode_value<Tree>(data, mut c)?.leaves }
+        for _ in 0..size_of(h) { leaves += decode_value<Tree>(data, mut c)?.leaves }
         leave_container(mut c)
-        close_value(mut c, o)
+        close_value(mut c, back)
         Tree { leaves }
     }
 }

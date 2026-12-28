@@ -44,14 +44,14 @@ test "control byte holds type and size" {
     let data: Vec<u8> = [0xA1, 0x64]
     let c = cursor_at(0, 0)
     let h = read_header(data, mut c)?
-    assert h == Header { kind: .Uint16, size: 1 }
+    assert h == new_header(.Uint16, 1)
     assert read_uint(data, mut c, h)? == 100
     assert c.at == 2
 }
 
 test "extended type byte" {
     let data: Vec<u8> = [0x04, 0x01, 0xF0, 0x00, 0x00, 0x00]
-    assert header_of(data)? == Header { kind: .Int32, size: 4 }
+    assert header_of(data)? == new_header(.Int32, 4)
 }
 
 test "size bytes extend the size" {
@@ -59,9 +59,9 @@ test "size bytes extend the size" {
     let one: Vec<u8> = [0x5D, 0x01]
     let two: Vec<u8> = [0x5E, 0x00, 0x01]
     let three: Vec<u8> = [0x5F, 0x00, 0x00, 0x01]
-    assert header_of(one)? == Header { kind: .Text, size: 30 }
-    assert header_of(two)? == Header { kind: .Text, size: 286 }
-    assert header_of(three)? == Header { kind: .Text, size: 65822 }
+    assert header_of(one)? == new_header(.Text, 30)
+    assert header_of(two)? == new_header(.Text, 286)
+    assert header_of(three)? == new_header(.Text, 65822)
 }
 
 test "pointer sizes" {
@@ -179,4 +179,26 @@ test "error text has the message, offset and path" {
     let e = Error.Decoding { message: "expected str", offset: .Some(9), path: .Some("/a") }
     assert e.text() == "expected str (offset 9, path /a)"
     assert Error.InvalidInput { message: "bad" }.text() == "bad"
+}
+
+test "skipping refuses a short value that is cut off" {
+    // An array of "a" and a text of 2 bytes that has only 1.
+    let data: Vec<u8> = [0x02, 0x04, 0x41, 'a', 0x42, 'b']
+    assert invalid_message(try skipped(data)) == "unexpected end of the data"
+}
+
+test "the skip table agrees with the headers" {
+    for control in 0..256 {
+        if FOLLOWING[control] == NO_LENGTH { continue }
+        let data: Vec<u8> = std.slice.to_vec([0u8; 32])
+        data[0] = control.to_u8()
+        let c = cursor_at(0, 0)
+        let h = read_header(data, mut c)?
+        if is_kind(h, .Pointer) {
+            let _ = pointer_value(data, mut c, h)?
+        } else {
+            let _ = take(data, mut c, size_of(h))?
+        }
+        assert skipped(data)? == c.at
+    }
 }
