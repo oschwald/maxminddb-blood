@@ -16,18 +16,9 @@ priv struct OptionalDefault { n: Option<u32> = .Some(9) }
 
 priv fn first<T: Record>(data: [u8]) -> T fails { Error } { decode_at(data, 0, 0)? }
 
-/// The variant of the error that decoding `data` as `T` gives, and its message.
+/// What `describe_error` gives for the error of decoding `data` as `T`.
 priv fn refusal<T: Record>(data: [u8]) -> str {
-    let r: Result<T, Error> = try decode_at<T>(data, 0, 0)
-    match r {
-        .Ok(_) => "no error",
-        .Err(e) => match e {
-            .InvalidDatabase { message, .. } => "InvalidDatabase: $message",
-            .Decoding { message, .. } => "Decoding: $message",
-            .ResourceLimit { message, .. } => "ResourceLimit: $message",
-            .InvalidInput { message } => "InvalidInput: $message",
-        },
-    }
+    try { let _ = decode_at<T>(data, 0, 0)?; "no error" } catch { e => describe_error(e) }
 }
 
 /// A map with the entry `iso: "SE"`, then the encoded entries in `rest`.

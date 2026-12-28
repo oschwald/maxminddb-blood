@@ -124,6 +124,8 @@ test "paths select elements" {
         assert path_text(r, [.Key("map"), .Key("mapX"), .Key("arrayX"), .Index(1)]) == "8"
         assert path_text(r, [.Key("does-not-exist"), .Index(1)]) == "none"
         assert path_text(r, [.Key("array"), .Key("x")]) == "expected map, got array at /array/x"
+        // The error names the element that failed, not the whole path.
+        assert path_text(r, [.Key("array"), .Key("x"), .Key("y")]) == "expected map, got array at /array/x"
         assert path_text(r, [.Key("map"), .Index(0)]) == "expected array, got map at /map/0"
         assert path_text(r, [.Key("map"), .IndexFromEnd(0)]) == "expected array, got map at /map/-1"
         let first = "expected array, got map at /map/-18446744073709551616"

@@ -11,18 +11,47 @@ priv fn compare<T: Record + std.Json + Eq>(name: str, file: str) -> str
     let reader = open_test(file)?
     let saved = std.sys.Fs.read_text("tests/compare/expected/${name}.json")?
     let records: u64 = 0
-    for want in std.json.decode<Vec<Expected<T>>>(saved)? {
+    let raw = std.json.decode<Vec<Expected<std.json.Value>>>(saved)?
+    let cases = std.json.decode<Vec<Expected<T>>>(saved)?
+    for i in 0..cases.len() {
+        let want = cases[i]
         let result = reader.lookup(address(want.ip)?)?
         let network = result.network().text()
         if network != want.network {
             return "${want.ip}: network $network, expected ${want.network}"
         }
-        if result.decode<T>()? != want.record {
-            return "${want.ip}: the record differs"
+        let record = result.decode<T>()?
+        if record != want.record { return "${want.ip}: the record differs" }
+        if raw[i].record is .Some(fields) {
+            // `T` skips keys that it does not know, so look for each key too.
+            let ours = std.json.decode<std.json.Value>(std.json.encode(record))?
+            if missing_key(fields, ours) is .Some(key) { return "${want.ip}: no field for `$key`" }
+            records += 1
         }
-        if want.record is .Some(_) { records += 1 }
     }
     "$records records"
+}
+
+/// The first key in `want`, at any depth, that `got` does not have.
+priv fn missing_key(want: std.json.Value, got: std.json.Value) -> Option<str> {
+    match (want, got) {
+        (.Object { keys, values }, .Object { .. }) => {
+            for i in 0..keys.len() {
+                let ours: Result<std.json.Value, std.NotFound> = try got.get(keys[i])
+                let .Ok(value) = ours else { return .Some(keys[i].clone()) }
+                if value is .Null { return .Some(keys[i].clone()) }
+                if missing_key(values[i], value) is .Some(key) { return .Some(key.clone()) }
+            }
+            .None
+        },
+        (.List { items: want_items }, .List { items: got_items }) => {
+            for i in 0..want_items.len() {
+                if missing_key(want_items[i], got_items[i]) is .Some(key) { return .Some(key.clone()) }
+            }
+            .None
+        },
+        _ => .None,
+    }
 }
 
 test "records match maxminddb-rust" {

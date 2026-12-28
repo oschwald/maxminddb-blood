@@ -55,7 +55,7 @@ test "extended type byte" {
 }
 
 test "size bytes extend the size" {
-    // Text that is as long as its header says, so that only the size is under test.
+    // `header_of` does not read the text, so the text can be missing.
     let one: Vec<u8> = [0x5D, 0x01]
     let two: Vec<u8> = [0x5E, 0x00, 0x01]
     let three: Vec<u8> = [0x5F, 0x00, 0x00, 0x01]
@@ -73,6 +73,11 @@ test "pointer sizes" {
     assert pointer_of(two)? == 68099
     assert pointer_of(three)? == 17435396
     assert pointer_of(four)? == 16909060
+    // A 4-byte pointer does not use the low 3 bits. They are not a size.
+    for control in 0x39..0x40 {
+        let data: Vec<u8> = [control.to_u8(), 0x01, 0x02, 0x03, 0x04]
+        assert pointer_of(data)? == 16909060
+    }
 }
 
 test "extended type 0 is refused" {
