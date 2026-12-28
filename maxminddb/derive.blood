@@ -17,7 +17,6 @@ priv fn build_record(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
     let fields = named_fields(s)?
     let keys = field_keys(fields)?
 
-    let entries_def = std.meta.declared_use(s, "maxminddb.Entries")?
     let begin_map = std.meta.declared_use(s, "maxminddb.begin_map")?
     let next_entry = std.meta.declared_use(s, "maxminddb.next_entry")?
     let read_key = std.meta.declared_use(s, "maxminddb.read_key")?
@@ -31,7 +30,8 @@ priv fn build_record(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
     let data = std.meta.param(mut b, 0)
     let c = std.meta.param(mut b, 1)
     let key = std.meta.local(mut b, "r_key")
-    let entries = std.meta.local(mut b, "r_entries")
+    let left = std.meta.local(mut b, "r_left")
+    let back = std.meta.local(mut b, "r_back")
     let result = std.meta.local(mut b, "r_result")
 
     let steps: Vec<std.meta.Step> = []
@@ -81,13 +81,14 @@ priv fn build_record(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
         }
     }
 
-    let entries_ty = std.meta.push_ty(mut b, .Named { def: entries_def, args: [] })
-    steps.push(.Let { name: "r_entries", ty: entries_ty, value: quote { $begin_map($data, mut $c)? } })
+    let u64_ty = std.meta.push_ty(mut b, .Scalar { kind: .U64 })
+    steps.push(.Let { name: "r_back", ty: u64_ty, value: quote { 0u64 } })
+    steps.push(.Let { name: "r_left", ty: u64_ty, value: quote { $begin_map($data, mut $c, mut $back)? } })
     let u8_ty = std.meta.push_ty(mut b, .Scalar { kind: .U8 })
     let bytes_ty = std.meta.push_ty(mut b, .Slice { elem: u8_ty })
     let next_key = quote { $read_key($data, mut $c)? }
     let entry = std.meta.let_expr(mut b, "r_key", bytes_ty, next_key, read_entry)
-    steps.push(.Do { expr: quote { while $next_entry(mut $entries, mut $c) { $entry } } })
+    steps.push(.Do { expr: quote { while $next_entry(mut $left, $back, mut $c) { $entry } } })
 
     let target = s.target
     let self_ty = std.meta.push_ty(mut b, .SelfType)
