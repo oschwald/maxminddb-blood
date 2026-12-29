@@ -2,7 +2,9 @@ namespace maxminddb
 
 priv const MAX_VALUES: u32 = 65536
 priv const MAX_PAYLOAD: u32 = 2097152
-priv const MAX_DEPTH: u32 = 512
+/// Other readers allow 512 levels. A large record type that contains itself can
+/// use 20 KiB of stack for each level in a dev build, which is over 8 MiB then.
+priv const MAX_DEPTH: u32 = 128
 priv const MAX_SKIP_DEPTH: u32 = 128
 
 /// Bytes of each struct field name that do not count toward `MAX_PAYLOAD`. The
