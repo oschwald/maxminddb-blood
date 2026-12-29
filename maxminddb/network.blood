@@ -4,6 +4,27 @@ namespace maxminddb
 @derive(Copy, Eq, Show)
 pub struct Network { priv address: std.sys.IpAddr, priv prefix: u8 }
 
+/// Reads CIDR notation, such as `89.160.20.0/24`. Address bits after the prefix
+/// become zero.
+pub fn Network.parse(text: str) -> Network fails { Error } {
+    let slash = text.find("/") catch { _ => fail not_cidr(text) }
+    let ip = std.sys.IpAddr.parse(text[0..slash]) catch { _ => fail not_cidr(text) }
+    let digits = text[slash + 1..text.len()]
+    // `parse_u64` also accepts a leading `+`.
+    if digits.starts_with("+") { fail not_cidr(text) }
+    let prefix = digits.parse_u64() catch { _ => fail not_cidr(text) }
+    if prefix > address_bits(ip) { fail not_cidr(text) }
+    network_containing(ip, prefix.to_u8())
+}
+
+/// The network that `ip` is in and that has this prefix length.
+pub fn Network.containing(ip: std.sys.IpAddr, prefix: u8) -> Network fails { Error } {
+    if prefix.to_u64() > address_bits(ip) {
+        fail Error.InvalidInput { message: "prefix $prefix is longer than the address" }
+    }
+    network_containing(ip, prefix)
+}
+
 /// The first address in the network.
 pub fn Network.address(n: Network) -> std.sys.IpAddr { n.address }
 
@@ -12,6 +33,12 @@ pub fn Network.prefix(n: Network) -> u8 { n.prefix }
 
 /// CIDR notation, such as `89.160.20.128/25`.
 pub fn Network.text(n: Network) -> str { "${n.address.text()}/${n.prefix}" }
+
+priv fn not_cidr(text: str) -> Error {
+    Error.InvalidInput { message: "`$text` is not a network in CIDR notation" }
+}
+
+priv fn address_bits(ip: std.sys.IpAddr) -> u64 { if ip is .V4(_) { 32 } else { 128 } }
 
 /// The network with this prefix length that `ip` is in. `prefix` must not be
 /// longer than the address.

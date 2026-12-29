@@ -3,5 +3,7 @@
 /// Open a database with `Reader.open`, then call `Reader.lookup` with an
 /// address. `LookupResult.decode` gives the record as a type that derives
 /// `Record`, and `LookupResult.decode_path` gives one value from it.
+/// `Reader.networks` and `Reader.within` iterate over the networks in the
+/// database or in a range.
 /// `maxminddb.geoip2` has record types for the GeoIP2 and GeoLite2 databases.
 namespace maxminddb

@@ -68,6 +68,33 @@ if result.decode<maxminddb.geoip2.City>()? is .Some(city) {
 }
 ```
 
+### Iterating over networks
+
+`networks` gives the networks that have a record, in the order of their
+addresses. By default, it skips IPv6 aliases of IPv4 networks. `within` does the
+same for a range.
+
+```blood
+let networks = reader.within(maxminddb.Network.parse("89.160.20.0/24")?, maxminddb.WithinOptions {})?
+while networks.next()? is .Some(result) {
+    let network = result.network().text()
+    let code = result.decode_path<str>([.Key("country"), .Key("iso_code")])?
+}
+```
+
+Each result borrows from `networks`, so use it before the next call. A range
+inside a larger network gives that whole network. If the tree of an IPv6
+database ends before its IPv4 part, an IPv4 range gives an IPv6 network.
+
+`WithinOptions` has three fields, which are `false` by default:
+
+- `include_aliased_networks` also visits the IPv4 part of the tree through other
+  IPv6 prefixes, such as `::ffff:0:0/96` and `2002::/16`. This gives IPv6
+  networks. A range that starts below such a prefix gives them even without this
+  option.
+- `include_networks_without_data` also gives networks that have no record.
+- `skip_empty_values` skips records that are an empty map or array.
+
 ### Record fields
 
 - A missing field with a default uses the default.
@@ -97,12 +124,19 @@ The first two limits start at the first map or array. A string or bytes value
 that is not in one can be larger than 2 MiB. Values that the reader skips, and
 the first 32 bytes of each key in a struct, do not count toward the 2 MiB.
 
+An iteration can visit 128 times as many tree nodes as the database has, or
+1,048,576 if that is more. Then `next` gives an error and the iteration ends.
+One call to `next` can use all of these visits, so it can take long in a large
+corrupt database.
+
 ### Differences from maxminddb-rust
 
 - Records own their strings. They do not borrow from the database.
 - `Reader.open` reads the whole file into memory. Memory mapping is not
   available yet.
-- Iterating over networks and verifying a database are not available yet.
+- `Networks` is not a `std.Iter`, which cannot give values that borrow. Call
+  `next` in a loop. There is no `next_with_budget`.
+- Verifying a database is not available yet.
 - Enums cannot derive `Record`.
 - Any `build_epoch` is accepted.
 - A database without a `description` opens.

@@ -14,3 +14,19 @@ test "networks clear the bits after the prefix" {
     assert masked("2001:db8::ffff", 124)? == "2001:db8::fff0/124"
     assert masked("::1", 128)? == "::1/128"
 }
+
+priv fn parsed(text: str) -> str { try { Network.parse(text)?.text() } catch { e => describe_error(e) } }
+
+test "a network can be parsed or made from an address" {
+    assert parsed("1.1.1.1/30") == "1.1.1.0/30"
+    assert parsed("2001:db8::1/32") == "2001:db8::/32"
+    assert parsed("0.0.0.0/0") == "0.0.0.0/0"
+    assert parsed("::1/128") == "::1/128"
+    for text in ["", "1.1.1.1", "1.1.1.1/", "/8", "1.1.1.1/33", "::/129", "1.1.1/8", "1.1.1.1/-1", "1.1.1.1/+8", "1.1.1.1/8/8", "1.1.1.1/ 8", "1.1.1.1/256"] {
+        assert parsed(text) == "InvalidInput: `$text` is not a network in CIDR notation"
+    }
+    let ip = std.sys.IpAddr.parse("89.160.20.254")?
+    assert Network.containing(ip, 25)?.text() == "89.160.20.128/25"
+    let error = try { Network.containing(ip, 33)?.text() } catch { e => describe_error(e) }
+    assert error == "InvalidInput: prefix 33 is longer than the address"
+}

@@ -12,9 +12,10 @@ pub enum Error {
     /// missing key, a repeated key or a value of the wrong type.
     Decoding { message: str, offset: Option<u64>, path: Option<str> },
     /// The record or the metadata needs more work or memory than one decode
-    /// can use.
+    /// can use, or an iteration visited too many nodes and ended.
     ResourceLimit { message: str, offset: Option<u64>, path: Option<str> },
-    /// The caller passed an argument that this database cannot answer.
+    /// The caller passed an invalid argument, or one that this database cannot
+    /// answer.
     InvalidInput { message: str },
 }
 
