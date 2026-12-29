@@ -118,7 +118,7 @@ call to `decode` or `decode_path` can read up to:
 
 - 65,536 values
 - 2 MiB of strings and bytes
-- 512 levels of nesting, or 128 levels in a value that it skips
+- 128 levels of nesting, and 128 more in a value that it skips
 
 The first two limits start at the first map or array. A string or bytes value
 that is not in one can be larger than 2 MiB. Values that the reader skips, and
@@ -136,6 +136,8 @@ corrupt database.
   available yet.
 - `Networks` is not a `std.Iter`, which cannot give values that borrow. Call
   `next` in a loop. There is no `next_with_budget`.
+- Decoding stops at 128 levels of nesting, not 512. A map, an array and a
+  pointer are one level each.
 - Verifying a database is not available yet.
 - Enums cannot derive `Record`.
 - Any `build_epoch` is accepted.

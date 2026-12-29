@@ -11,6 +11,15 @@ priv struct Sample {
 @derive(maxminddb.Record)
 priv struct Deep { d: Vec<Deep> }
 
+/// Like `Deep`, but each level needs far more stack.
+@derive(maxminddb.Record)
+priv struct DeepLarge {
+    a: maxminddb.geoip2.Enterprise = maxminddb.geoip2.Enterprise {},
+    b: maxminddb.geoip2.Enterprise = maxminddb.geoip2.Enterprise {},
+    c: maxminddb.geoip2.City = maxminddb.geoip2.City {},
+    d: Vec<DeepLarge>,
+}
+
 @derive(maxminddb.Record, Copy)
 priv struct OptionalDefault { n: Option<u32> = .Some(9) }
 
@@ -188,10 +197,15 @@ test "invalid text is ignored when skipped" {
     assert first<Sample>(sample_with(2, z))? == plain_sample()
 }
 
-test "decoding stops at 512 levels" {
+test "decoding stops at 128 levels" {
     // Each record is a map and an array.
-    assert refusal<Deep>(nested_records(256)) == "no error"
-    assert refusal<Deep>(nested_records(257)) == "InvalidDatabase: exceeded maximum data structure depth"
+    assert refusal<Deep>(nested_records(64)) == "no error"
+    assert refusal<Deep>(nested_records(65)) == "InvalidDatabase: exceeded maximum data structure depth"
+}
+
+test "a large record type that contains itself does not overflow the stack" {
+    assert refusal<DeepLarge>(nested_records(64)) == "no error"
+    assert refusal<DeepLarge>(nested_records(256)) == "InvalidDatabase: exceeded maximum data structure depth"
 }
 
 test "large declared array does not allocate" {
